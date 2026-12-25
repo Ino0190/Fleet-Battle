@@ -123,27 +123,98 @@
   #gunBtn{padding:8px 16px;font-size:13px;white-space:nowrap}
   #gunBtn.on{background:var(--accent);color:#1b1b1b;font-weight:700}
   [hidden]{display:none!important}
-  @media (max-width:760px){
-    #tune{display:none}
-    #helm{left:8px;right:8px;transform:none;grid-template-columns:auto;justify-items:center}
-    .guns{flex-wrap:wrap;gap:1px 10px}
-    #helm .now{grid-row:auto}
-    #helm .row2{flex-wrap:wrap;justify-content:center}
-    .seg button{padding:8px 9px;font-size:13px}
-    #helm .now{min-width:0;text-align:center}
-    #range{top:auto;bottom:150px}
-    #soundBtn{bottom:230px}
-    #cmd{top:auto;bottom:312px}
-    #range{bottom:230px}
+  .phone,.bar.sum{display:none}
+  .go:disabled{opacity:.55;cursor:default}
+  /* ---------- スマホ（幅か高さが小さい画面） ----------
+     ふだんは海と艦を広く見せ、一覧・設定・要目は、押したときだけ開く。game.js の PHONE と同じ条件。
+     --dock は、下の操作盤（戦い: #helm、眺める: #viewBar）の高さ。game.js の layoutPhone が測って入れる */
+  @media (max-width:900px),(max-height:520px){
+    :root{--sl:max(8px,env(safe-area-inset-left)); --sr:max(8px,env(safe-area-inset-right)); --st:max(8px,env(safe-area-inset-top)); --sb:max(8px,env(safe-area-inset-bottom)); --dock:140px; --above:calc(var(--sb) + var(--dock) + 8px)}
+    .phone{display:block}
+    .panel{backdrop-filter:none;-webkit-backdrop-filter:none;background:rgba(12,22,32,.8)}      /* ぼかしは、動く3Dの上ではスマホに重い */
+    button{touch-action:manipulation}
+    .seg button{flex:1;padding:0 8px;min-height:40px;font-size:13px}
+    .miniBtn,#soundBtn,#bridgeBar button{appearance:none;min-height:40px;padding:0 13px;color:var(--text);font:inherit;font-size:13px;white-space:nowrap;cursor:pointer}
+    .miniBtn.on{background:var(--accent);color:#1b1b1b;font-weight:700}
+    /* 上の段: 日本艦隊・敵までの距離・ロシア艦隊。艦隊の欄は、押すと艦の一覧が開く */
+    #own,#foe,#range{top:var(--st);width:calc((100vw - var(--sl) - var(--sr) - 12px)/3);height:44px;padding:7px 9px}
+    #own{left:var(--sl)} #foe{right:var(--sr)}
+    #own .side,#foe .side{align-items:center;color:var(--text);height:19px}
+    #own .bar.sum,#foe .bar.sum{display:block;margin-top:4px}
+    #ownCmd,#foeCmd{display:none}
+    #range{display:flex;align-items:center;justify-content:center;gap:5px;padding:0 4px}
+    #range .l{font-size:0} #range .l::before{content:"敵まで";font-size:11px}
+    #range .v{font-size:15px;white-space:nowrap}
+    #own:not(.fold),#foe:not(.fold){width:min(250px,72vw);height:auto;max-height:calc(100vh - var(--st) - var(--above) - 8px);max-height:calc(100dvh - var(--st) - var(--above) - 8px);overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y;z-index:8;background:rgba(12,22,32,.94)}
+    .cond{margin:7px 0 3px} .ship{min-height:32px} .guns{margin-bottom:5px;flex-wrap:wrap;gap:1px 10px}
+    #cmd{top:calc(var(--st) + 52px)}
+    /* 下の操作盤 */
+    #helm{left:var(--sl);right:var(--sr);bottom:var(--sb);transform:none;display:flex;flex-direction:column;align-items:stretch;gap:7px;padding:8px}
+    #helm .now{display:flex;justify-content:center;align-items:baseline;gap:10px;min-width:0;font-size:12px}
+    #helm .now b{display:inline;font-size:15px}
+    #helm .row2{gap:7px} #helm .row2 .seg{flex:1 1 auto} #helm .row2 .seg button{flex:1 1 auto;font-size:13px;padding:0 6px}
+    #speedSeg .u{display:none}
+    /* 操作盤のすぐ上の段: 音・（艦橋や全体への切り替え）・設定 */
+    #soundBtn{left:var(--sl);bottom:var(--above)}
+    #setBtn{right:var(--sr);bottom:var(--above)}
+    #bridgeBar,body.viewing.onbridge #bridgeBar{top:auto;bottom:var(--above)}
+    body.onbridge #allBtn,body.viewing #allBtn,body.viewing #setBtn{display:none}
+    #tune{display:none;right:var(--sr);bottom:calc(var(--above) + 48px);z-index:8;background:rgba(12,22,32,.94)}
+    body.tuning #tune{display:grid}
+    #tune .seg button{min-height:38px;padding:0 11px}
+    .tag{font-size:11px} .tag.ring{font-size:10px} .ct{font-size:13px} .ct small{font-size:10.5px}
+    /* 双眼鏡をのぞくあいだは、ほかの表示を消す */
+    body.bino #own,body.bino #foe,body.bino #range,body.bino #helm,body.bino #soundBtn,body.bino #setBtn,body.bino #tags,body.bino #viewBar{display:none!important}
+    body.bino #bridgeBar{bottom:calc(var(--sb) + 16px)!important}
+    /* 出撃の前は、うしろの表示を消す */
+    body:has(.cover:not([hidden])) :is(#own,#foe,#range,#helm,#soundBtn,#setBtn,#tags){display:none}
+    .cover{padding:8px} .card{padding:22px 16px;width:min(520px,100%);max-height:100%;overflow-y:auto;touch-action:pan-y}
+    .card .go{padding:12px 34px} .card .go.ghost{padding:11px 18px}
+    /* 艦を眺める: 上に艦の名前（押すと一覧）と要目のボタン */
+    body.viewing #viewTop{display:flex}
+    body.onbridge #viewTop{display:none}
+    #viewTop{display:none;position:fixed;top:var(--st);left:var(--sl);right:var(--sr);justify-content:space-between;gap:8px;z-index:7}
+    #viewTop .miniBtn{position:static} #pickBtn{font-size:15px;font-weight:700;overflow:hidden;text-overflow:ellipsis}
+    body.viewing #gallery,body.viewing #facts{display:none}
+    body.viewing.picking #gallery,body.viewing.reading #facts{display:block}
+    #gallery,#facts{top:calc(var(--st) + 48px);left:var(--sl);right:var(--sr);max-width:none;overscroll-behavior:contain;touch-action:pan-y;background:rgba(12,22,32,.94);z-index:7}
+    #gallery{max-height:calc(100vh - var(--st) - 64px);max-height:calc(100dvh - var(--st) - 64px)}
+    #facts{max-height:42vh;max-height:42dvh}
+    #factName{display:none}
+    #galleryList{display:block;columns:2;column-gap:8px}
+    #galleryList button{display:block;width:100%;min-height:36px;font-size:13px;white-space:normal;line-height:1.25;break-inside:avoid}
+    #galleryList .gh{break-after:avoid} #galleryList .gh.brk{break-before:column;margin-top:0}
+    #viewBar{bottom:var(--sb);left:var(--sl);right:var(--sr);transform:none;width:auto;max-width:none;gap:7px}
+    #viewSeg{flex:1 1 100%} #viewSeg button{padding:0 6px}
+    #gunBtn,#viewBack{flex:1;min-height:40px;padding:0 10px;font-size:13px}
   }
+  /* スマホを横にしたとき: 高さがないので、操作盤を1段にする */
+  @media (max-width:900px) and (orientation:landscape),(max-height:520px) and (orientation:landscape){
+    :root{--dock:52px}
+    #own,#foe,#range{width:168px;height:40px;padding:5px 9px} #range{padding:0 4px}
+    #own:not(.fold),#foe:not(.fold){width:250px}
+    #helm{flex-direction:row;justify-content:center;align-items:center;gap:8px;padding:5px 8px;left:50%;right:auto;transform:translateX(-50%);width:max-content;max-width:calc(100vw - var(--sl) - var(--sr))}
+    #helm .now{display:block;line-height:1.3;white-space:nowrap}
+    #helm .now b{display:block;font-size:14px}
+    #helm .row2 .seg{flex:none}
+    #helm .row2 .seg button,.seg button{font-size:12px;padding:0 8px;min-height:38px;white-space:nowrap}
+    #tune{grid-template-columns:auto auto auto auto;bottom:var(--above);right:calc(var(--sr) + 70px)}
+    .card{padding:14px 20px} .card h1{font-size:22px;margin:0} .card p{margin:4px 0;line-height:1.5;font-size:13px} .card .seg{margin:6px 0 2px} .card .pick .seg{margin:4px 0} .card .go{margin-top:8px;padding:9px 34px;font-size:16px} .card .go.ghost{padding:8px 18px}
+    #galleryList{columns:5} #galleryList .gh{break-before:column;margin-top:0} #galleryList button{min-height:32px;font-size:12px;padding:1px 5px}
+    #gallery{max-height:calc(100vh - var(--st) - 56px);max-height:calc(100dvh - var(--st) - 56px)}
+    #facts{left:auto;width:250px;max-height:calc(100vh - var(--st) - var(--above) - 52px);max-height:calc(100dvh - var(--st) - var(--above) - 52px)}
+    #viewBar{flex-wrap:nowrap;left:50%;right:auto;transform:translateX(-50%);width:max-content}
+    #viewSeg{flex:none} #viewSeg button,#gunBtn,#viewBack{padding:0 14px}
+  }
+  @media (max-width:700px) and (orientation:landscape){ #helm .row2 .seg button,.seg button{padding:0 6px} #helm{gap:6px} }
 </style>
 </head>
 <body>
 <canvas id="view"></canvas>
 <div id="tags"></div>
 
-<div id="own" class="panel"><div class="side"><span>日本艦隊 <span class="chip" id="ownCmd" hidden>指揮なし</span></span><span id="ownCount"></span></div><div class="cond" id="ownCond"></div><div class="list" id="ownList"></div></div>
-<div id="foe" class="panel"><div class="side"><span>ロシア艦隊 <span class="chip" id="foeCmd" hidden>指揮なし</span></span><span id="foeCount"></span></div><div class="cond" id="foeCond"></div><div class="list" id="foeList"></div></div>
+<div id="own" class="panel"><div class="side"><span>日本艦隊 <span class="chip" id="ownCmd" hidden>指揮なし</span></span><span id="ownCount"></span></div><div class="bar sum"><i id="ownSum"></i></div><div class="cond" id="ownCond"></div><div class="list" id="ownList"></div></div>
+<div id="foe" class="panel"><div class="side"><span>ロシア艦隊 <span class="chip" id="foeCmd" hidden>指揮なし</span></span><span id="foeCount"></span></div><div class="bar sum"><i id="foeSum"></i></div><div class="cond" id="foeCond"></div><div class="list" id="foeList"></div></div>
 
 <div id="range" class="panel"><div class="l">敵の先頭艦までの距離</div><div class="v" id="rangeV">—</div></div>
 
@@ -152,7 +223,7 @@
 <div id="helm" class="panel">
   <div class="now">針路 <span id="courseV">—</span><b id="speedV">—</b></div>
   <div class="seg" id="speedSeg">
-    <button data-kn="0">停止</button><button data-kn="6">6ノット</button><button data-kn="10">10ノット</button><button data-kn="15">15ノット</button><button data-kn="99" id="fullBtn">全速</button>
+    <button data-kn="0">停止</button><button data-kn="6">6<span class="u">ノット</span></button><button data-kn="10">10<span class="u">ノット</span></button><button data-kn="15">15<span class="u">ノット</span></button><button data-kn="99" id="fullBtn">全速</button>
   </div>
   <div class="row2">
     <div class="seg" id="turnSeg"><button data-v="column">逐次回頭</button><button data-v="together">一斉回頭</button></div>
@@ -168,21 +239,24 @@
 </div>
 
 <button id="soundBtn" class="panel" type="button">音 入</button>
+<button id="setBtn" class="panel miniBtn phone" type="button" aria-expanded="false">設定</button>
+<div id="viewTop" class="phone"><button id="pickBtn" class="panel miniBtn" type="button" aria-expanded="false"></button><button id="factBtn" class="panel miniBtn" type="button" aria-expanded="false">要目</button></div>
 
 <div id="gallery" class="panel"><div id="galleryList"></div></div>
 <div id="facts" class="panel"><div id="factName"></div><div id="factRows"></div></div>
 <div id="viewBar"><div id="viewSeg" class="panel seg"><button type="button" data-v="out" class="on">外から</button><button type="button" data-v="low">水面から</button><button type="button" data-v="bridge">艦橋に立つ</button></div><button id="gunBtn" class="panel" type="button" aria-pressed="false">砲を動かす</button><button id="viewBack" class="panel" type="button">戻る</button></div>
 <div id="crew"></div>
 <div id="bino"></div>
-<div id="bridgeBar"><button id="bridgeBtn" class="panel" type="button">艦橋に立つ</button><button id="binoBtn" class="panel" type="button">双眼鏡</button></div>
+<div id="bridgeBar"><button id="allBtn" class="panel phone" type="button">全体へ戻る</button><button id="bridgeBtn" class="panel" type="button">艦橋に立つ</button><button id="binoBtn" class="panel" type="button">双眼鏡</button></div>
 
 <div id="start" class="cover">
   <div class="card">
     <h1>艦隊戦</h1>
     <p>海を押すと、艦隊はその方向へ針路を変えます。<br>砲は、敵が射程と射界に入ると自動で撃ちます。</p>
+    <p class="phone">指でなぞると見回し、つまむと寄り引き。</p>
     <div class="seg" id="sizeSeg"><button data-n="1" class="on">1隻対1隻</button><button data-n="5">5隻対5隻</button><button data-n="12">12隻対12隻</button></div>
     <div class="pick"><span>ロシア艦隊の状態</span><div class="seg" id="ruSeg"><button data-v="voyage" class="on">長旅のあと</button><button data-v="fresh">万全</button></div></div>
-    <div><button class="go" id="goBtn">出撃</button><button class="go ghost" id="viewBtn">艦を眺める</button></div>
+    <div><button class="go" id="goBtn" disabled>読み込み中…</button><button class="go ghost" id="viewBtn" disabled>艦を眺める</button></div>
   </div>
 </div>
 
@@ -217,5 +291,6 @@
 <script src="research/commanders.js"></script>
 <script src="sound.js"></script>
 <script src="game.js"></script>
+<script>if (!window.__fleet) document.getElementById('goBtn').textContent = '開けませんでした';</script>
 </body>
 </html>
