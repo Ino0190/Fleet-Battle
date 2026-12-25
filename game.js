@@ -15,9 +15,7 @@
   const $ = id => document.getElementById(id);
 
   const Q = new URLSearchParams(location.search);
-  // スマホの配置（index.html の @media と同じ条件）。配置・カメラの引き方・描く細かさを変える
-  const PHONE = window.matchMedia('(max-width:900px),(max-height:520px)'), phone = () => PHONE.matches;
-  const CFG = { timeScale: +Q.get('time') || 20, shipScale: +Q.get('scale') || 3, n: +Q.get('n') || 1, arcs: 'lead', turn: 'column', fire: 'salvo', ru: 'voyage', peace: false, view: null };      // ru: ロシア艦隊の状態（voyage=長旅のあと / fresh=万全）   // arcs: 射界の図を出す艦（lead=両軍の先頭艦 / all=全艦 / none=出さない）
+  const CFG = { timeScale: +Q.get('time') || 20, shipScale: +Q.get('scale') || 3, shellCap: 1, n: +Q.get('n') || 1, arcs: 'lead', turn: 'column', fire: 'salvo', ru: 'voyage', peace: false, view: null };      // ru: ロシア艦隊の状態（voyage=長旅のあと / fresh=万全）   // arcs: 射界の図を出す艦（lead=両軍の先頭艦 / all=全艦 / none=出さない）
 
   // ---------- 艦隊と砲の設定 ----------
   // 艦ごとの形と砲の配置は ships/<名前>.js（tools/shipyard.py が CadKit で作って書き出したもの）。色は国ごと。
@@ -49,6 +47,42 @@
   };
   // 艦を眺めるモードの編成: 日本海海戦の主力24隻を、戦いの画面（12隻対12隻）と同じ隊列の順に並べる。日本は第一戦隊の後ろに第二戦隊、ロシアは第一〜第三戦艦隊が1本の列。
   // 同じ国の2つ目より後ろの隊は、前の隊の最後尾に続く（column）。両軍は同じ針路・同じ速さで、横に VIEW_FLEET.gap だけ離れて並んで進む
+  // 日本海海戦（再現）: 12隻対12隻の編成。日本の第二戦隊も第一戦隊の後ろに1本の列で続く。旗艦（三笠・スヴォーロフ）だけを、資料の時刻の針路・速力で動かす（NOTES.md「再現モード」）
+  SETUPS.tsushima = SETUPS[12].map((d, i, a) => ({ ...d, column: d.column || (d.navy === 'jp' && i > 0) }));
+  // 旗艦の針路表。t は 13:39 からの秒、c は北から時計回りの針路（度）、kn は速力。資料（research/tsushima_timeline.json）の行だけを使う。★は資料に無い仮の値
+  const TS_T0 = 13 * 3600 + 39 * 60, hm = (h, m) => h * 3600 + m * 60 - TS_T0;
+  const TS_SCRIPT = {
+    jp: [{ t: 0, c: 326.25, kn: 15 }, { t: hm(13, 55), c: 270, kn: 15 }, { t: hm(14, 2), c: 213.75, kn: 15 }, { t: hm(14, 5), c: 67.5, kn: 15 }, { t: hm(14, 35), c: 90, kn: 15 }, { t: hm(14, 43), c: 112.5, kn: 15 }],
+    ru: [{ t: 0, c: 33.75, kn: 11 }, { t: hm(13, 55), c: 33.75, kn: 11 }, { t: hm(14, 11), c: 45, kn: 11 /* ★右へ11.25°（角度は資料に無い。距離に合う針路は無い。NOTES.md） */ }, { t: hm(14, 37), c: 90, kn: 11 /* ★東。三笠の 14:35 の東への転針に2分遅れて応じたとする仮（英語版 14:25 の行「Russian Left column turns NE and to ESE in response」は時刻が1点だけ） */ }, { t: hm(14, 45), c: 112.5, kn: 11 /* 東南東は資料（英語版の同じ行、日本語版 14:50 アレクサンドル3世が東南東を保持）。★時刻は、三笠の 14:43 の東南東への転針に2分遅れて応じたとする仮 */ }, { t: hm(14, 55), c: 0, kn: 11 /* 北は資料（日本語版 14:55 ボロジノが左へ大きく回頭して北へ。英語版は 14:50 にアレクサンドル3世が北へ）。★時刻は日本語版の 14:55 */ }],
+  };
+  // 砲撃を始める時刻（13:39 からの秒）。資料: ロシア 14:08、日本 14:10。それまで再現モードでは撃たせない
+  // 再現モードでは、資料に沈没や離脱の時刻が無い艦は、耐久がこの値より下がらず（★仮）、被害で遅れて列を離れることもない。耐久の棒・火災・煙はそのまま出る
+  const TS_HP_FLOOR = 10;
+  const TS_END = hm(15, 20);      // 針路表の最後（15:16 の西北西）のあと、この時刻で時間を止めて、結果の欄で始めの画面へ戻れるようにする（★仮）
+  // 隊ごとの出来事（13:39 からの秒）。navy・div は隊の番号（日本の 0=第一戦隊・1=第二戦隊）。c は針路（北から時計回り）、tg=true は一斉回頭、detach=true は前の隊の列から切り離して自分で動く
+  //   日本語版: 14:56 第二戦隊は第一戦隊の後尾を通って東南東へ直進。14:58 第一戦隊が左八点一斉回頭、15:05 もう一度（針路 292.5°、日進が先頭の逆順）。15:10 第二戦隊が砲撃を止めて左十六点逐次回頭、15:16 に西北西（292.5°）
+  const TS_EVENTS = [
+    { t: hm(14, 56), navy: 'jp', div: 1, c: 112.5, detach: true },
+    { t: hm(14, 58), navy: 'jp', div: 0, c: 22.5, tg: true },
+    { t: hm(15, 5), navy: 'jp', div: 0, c: 292.5, tg: true },
+    { t: hm(15, 10), navy: 'jp', div: 1, c: 292.5 },
+  ];
+  const TS_FIRE = {
+    jp: hm(14, 10), ru: hm(14, 8),
+  };
+  // 13:55 の位置: 三笠を原点に置く。スヴォーロフは、資料の 14:05「敵は南微東（168.75°）、距離8,000m」から、針路表どおりに 13:55 まで戻した位置に置く（13:55 の距離は約12,600m になる。資料は約13,000m）。
+  // 13:39 の位置は、そこから13:55までの針路・速力で戻した（日本15ノット・ロシア11ノットとする★）。回頭にかかる時間は入れていない
+  const tsLeg = (navy, t0, t1) => {      // 針路表どおりに t0〜t1 を進んだときの移動（x=東、z=南）
+    const tb = TS_SCRIPT[navy]; let x = 0, z = 0;
+    for (let i = 0; i < tb.length; i++) { const a = Math.max(t0, tb[i].t), b = Math.min(t1, i + 1 < tb.length ? tb[i + 1].t : 1e9); if (b > a) { const th = (tb[i].c - 90) * DEG, L = tb[i].kn * 0.514444 * (b - a); x += Math.cos(th) * L; z += Math.sin(th) * L; } }
+    return [x, z];
+  };
+  const tsStart = (navy) => {
+    const th = (TS_SCRIPT[navy][0].c - 90) * DEG, kn = TS_SCRIPT[navy][0].kn, L = kn * 0.514444 * 960;
+    let p55 = [0, 0];
+    if (navy === 'ru') { const b = 168.75 * DEG, j = tsLeg('jp', hm(13, 55), hm(14, 5)), r = tsLeg('ru', hm(13, 55), hm(14, 5)); p55 = [8000 * Math.sin(b) + j[0] - r[0], -8000 * Math.cos(b) + j[1] - r[1]]; }
+    return { x: p55[0] - Math.cos(th) * L, z: p55[1] - Math.sin(th) * L, th };
+  };
   SETUPS.fleetview = SETUPS[12].map((d, i, a) => ({ ...d, column: d.column || a.slice(0, i).some(q => q.navy === d.navy) }));
   // 相手の列との横の距離 6,000m は、海戦で撃ち始めた距離（日本側6,400m・ロシア側7,000m。NOTES.md「射程と装填」）に近く、霞（FogExp2 の濃さ0.000058）で見えなくならない距離として決めた見た目の値。
   // ロシアの先頭は、日本の先頭より 1,500m 前に置き、両方の列が横に並んで見えるようにした（これも見た目の値）。速さは両軍とも10ノット（眺めるモードの既定）
@@ -138,8 +172,7 @@
   // ---------- 画面（three.js） ----------
   const canvas = $('view');
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-  let pxRatio = Math.min(window.devicePixelRatio || 1, phone() ? 1.5 : 2);      // スマホは画面の画素が細かいので、1.5倍までにして軽くする（重いときは tuneQuality がさらに下げる）
-  renderer.setPixelRatio(pxRatio);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;      // 縁をやわらかくする（影 #tune で入・切）
   const scene = new THREE.Scene();
   // ---------- 空と空気 ----------
@@ -170,7 +203,7 @@
   sun.castShadow = true;
   // 影の地図は1枚だけ。眺めている艦（view.focus）のまわり（全長の3倍角）だけを覆い、太陽の向きに合わせて毎フレーム艦の位置へ動かす（updateShadow）。
   // 艦の船体は細長い三角形が多く、既定の bias だと筋（シャドウアクネ）が出たので、bias・normalBias を見た目で決めた仮の値にしている
-  sun.shadow.mapSize.set(phone() ? 1024 : 2048, phone() ? 1024 : 2048);
+  sun.shadow.mapSize.set(2048, 2048);
   sun.shadow.camera.near = 10; sun.shadow.camera.far = 4000;
   sun.shadow.bias = -0.00018; sun.shadow.normalBias = 0.6;
   sun.target.position.set(0, 0, 0); scene.add(sun.target);
@@ -593,7 +626,11 @@
         pa[n * 3 + 2] = sh.z0 + (e.z - sh.z0) * uj;
         const f = j / (nt + 1);
         sa[n] = 9 * S3 * (0.36 + 1.0 * q) * (1 - 0.55 * f);
-        ca[n * 4] = 1; ca[n * 4 + 1] = 0.97 - 0.2 * q - 0.15 * f; ca[n * 4 + 2] = 0.88 - 0.38 * q - 0.2 * f; ca[n * 4 + 3] = (0.7 + 0.3 * q) * (1 - 0.8 * f);
+        // カメラの近くを通る弾の光は、画面で大きな円盤にならないよう、画面の高さの 0.025（1080px で約27px）より大きくしない。遠くの弾（距離4,000 で画面の高さの約0.015）は変わらない。近いほど薄くする（値は仮）
+        let nearA = 1;
+        if (CFG.shellCap) { const me = camera.matrixWorldInverse.elements, dd = Math.max(1, -(me[2] * pa[n * 3] + me[6] * pa[n * 3 + 1] + me[10] * pa[n * 3 + 2] + me[14])), mx = 0.025 * 2 * Math.tan(camera.fov * DEG / 2) * dd;      // dd は画面の奥行き（シェーダーが大きさを割る値と同じ）
+        if (sa[n] > mx) sa[n] = mx; nearA = clamp(dd / (60 * S3), 0.3, 1); }
+        ca[n * 4] = 1; ca[n * 4 + 1] = 0.97 - 0.2 * q - 0.15 * f; ca[n * 4 + 2] = 0.88 - 0.38 * q - 0.2 * f; ca[n * 4 + 3] = (0.7 + 0.3 * q) * (1 - 0.8 * f) * nearA;
         n++;
       }
     }
@@ -748,6 +785,19 @@
       divs.push(f); last[d.navy] = f;
     }
     fleets = { jp: divs.find(f => f.navy === 'jp'), ru: divs.find(f => f.navy === 'ru') };
+    CFG.replay = n === 'tsushima' ? { done: { jp: -1, ru: -1 } } : null; document.body.classList.toggle('replay', !!CFG.replay); $('resultText').hidden = false; { const el = document.getElementById('tsClock'); if (el) el.hidden = !CFG.replay; }
+    if (CFG.replay) {      // 旗艦を 13:39 の位置・針路に置き、後ろの艦は同じ列を後ろへ並べ直す。旗艦だけが表どおりに動く（指揮と考える動きは止める）
+      for (const f of divs) {
+        const st = tsStart(f.navy), c = TS_SCRIPT[f.navy][0];
+        for (const s of f.ships) {
+          const k = f.navy === 'jp' ? -s.x / sp : (s.x - 7000) / sp;
+          s.x = st.x - Math.cos(st.th) * k * sp; s.z = st.z - Math.sin(st.th) * k * sp; s.th = st.th; s.v = c.kn * KN; s.lx = s.x; s.lz = s.z;
+          s.trail = []; for (let j = 60; j >= 0; j--) s.trail.push({ x: s.x - Math.cos(st.th) * j * TRAIL_STEP, z: s.z - Math.sin(st.th) * j * TRAIL_STEP, th: st.th });
+        }
+        f.orderTh = st.th; f.orderV = c.kn * KN; f.mode = 'column';
+        if (f === fleets.jp || f === fleets.ru) { f.ai = false; f.flag.turnK = 1.5; }      // 旗艦の回頭の速さ ×1.5★（三笠の2分で146°に合わせる）
+      }
+    }
     applyScale();
     view.tx = 3000; view.tz = -1500; view.az = 0; view.el = 40 * DEG; view.zoom = 1; view.dist = 9000; view.focus = null; view.mode = 'orbit'; document.body.classList.remove('onbridge', 'focusing', 'bino');
     buildHud(); setSpeedButtons(NAVIES.jp.battleKn);
@@ -763,7 +813,7 @@
   // 艦隊の全速: 列を保てるのは、列にいる艦のうち、いちばん遅い艦の最高の速力まで
   const fleetMax = f => f.line.reduce((m, s) => Math.min(m, s.vmaxBase), Infinity);
   // いま出せる速力。損傷が進むと落ちる（耐久75%までは落ちない。調整値）
-  const capOf = s => s.vmaxBase * Math.min(1, 0.4 + 0.8 * s.hp / 100);
+  const capOf = s => CFG.replay ? s.vmaxBase : s.vmaxBase * Math.min(1, 0.4 + 0.8 * s.hp / 100);      // 再現モードでは、被害で遅くならない（列が資料の動きから外れるため）
   const aliveCount = f => f.ships.filter(s => s.alive).length;
   const navyAlive = n => byNavy[n].reduce((c, s) => c + (s.alive ? 1 : 0), 0);
   const other = n => (n === 'jp' ? 'ru' : 'jp');
@@ -779,7 +829,7 @@
     wantV = Math.min(wantV, capOf(s));
     const acc = wantV > s.v ? 0.05 : 0.09;
     s.v += clamp(wantV - s.v, -acc * dt, acc * dt);
-    const rate = 1.3 * DEG * clamp(s.v / (10 * KN), 0.25, 1);      // 回り切ったときの速さ。舵の効きは速いほど良い
+    const rate = 1.3 * DEG * (s.turnK || 1) * clamp(s.v / (10 * KN), 0.25, 1);      // 回り切ったときの速さ。舵の効きは速いほど良い
     const d = wrap(wantTh - s.th);
     // 舵を切っても、すぐには回り始めない。舵が効いて回る速さが上がり切るまで約25秒かかり、止まるときも同じだけかかる（25秒は目安で、資料の値ではない）。
     // 行き過ぎないように、残りの角度で止まれる速さまでしか回さない
@@ -822,7 +872,7 @@
     return best;
   }
   function gunnery(s, dt) {
-    const t = (s.target = CFG.peace ? null : pickTarget(s));
+    const t = (s.target = CFG.peace || (CFG.replay && clock < TS_FIRE[s.navy]) ? null : pickTarget(s));
     let nMain = 0, nSec = 0, beta = 0, r = Infinity;
     if (t) { beta = wrap(Math.atan2(t.z - s.z, t.x - s.x) - s.th); r = hypot(t.x - s.x, t.z - s.z); }
     s.beta = beta;
@@ -963,10 +1013,11 @@
     if (Math.random() < (main ? 0.35 : 0.06)) t.fire = Math.min(240, t.fire + 120);       // 火災（ゲームの秒）
     if (Math.random() < (main ? 0.12 : 0.01)) { const c = t.turrets.filter(u => u.alive); if (c.length) c[(Math.random() * c.length) | 0].alive = false; }
     if (Math.random() < (main ? 0.4 : 0.15)) { const c = t.guns.filter(u => u.alive); if (c.length) c[(Math.random() * c.length) | 0].alive = false; }
-    if (main && pow >= 0.6 && !t.jam && Math.random() < CMD.jamP) jamRudder(t, rand(CMD.jamT[0], CMD.jamT[1]));
+    if (main && pow >= 0.6 && !t.jam && !CFG.replay && Math.random() < CMD.jamP) jamRudder(t, rand(CMD.jamT[0], CMD.jamT[1]));      // 再現モードでは、舵の故障を偶然では起こさない（旗艦が資料の時刻より前に列を離れてしまうため）
+    if (CFG.replay) { if (t.hp < TS_HP_FLOOR) t.hp = TS_HP_FLOOR; return; }      // 再現モードでは、資料に沈没の時刻がある艦（replayStep）以外は沈まない
     if (t.hp <= 0) { t.hp = 0; t.alive = false; sfx('sink', t.x, t.z); }
   }
-  function jamRudder(t, T) { t.jam = { T, dir: Math.random() < 0.5 ? -1 : 1 }; t.jamClock = 0; }
+  function jamRudder(t, T, dir) { t.jam = { T, dir: dir || (Math.random() < 0.5 ? -1 : 1) }; t.jamClock = 0; }
 
   // ---------- 艦隊行動 ----------
   // 列を離れる: 敵と反対の側へ針路をずらして列の外へ出る。後ろの艦は、その艦を飛ばして前の艦に続く
@@ -983,7 +1034,7 @@
       if (s.jam) { s.jam.T -= dt; s.jamClock += dt; if (s.jam.T <= 0) s.jam = null; }
       s.slowT = capOf(s) < V - CMD.slowKn * KN ? s.slowT + dt : 0;
       // 舵が壊れた艦には、しばらく後ろの艦が付いて行ってしまう。遅れた艦は、少し様子を見てから列を離れる
-      if (f.line.length > 1 && ((s.jam && s.jamClock > CMD.jamFollow) || s.slowT > CMD.slowT)) leaveLine(f, s);
+      if (f.line.length > 1 && ((s.jam && s.jamClock > CMD.jamFollow) || (s.slowT > CMD.slowT && !CFG.replay))) leaveLine(f, s);
     }
     const tail = f.line[f.line.length - 1];
     for (const s of f.ships) {
@@ -1001,7 +1052,8 @@
     } else if (!f.flag || !f.flag.alive || f.flag.out || f.flag.jam) {
       f.flag = null; f.cmdGap = CMD.gap * f.k.cmd;
       const g = f.line.find(s => !s.jam);
-      if (g && f.mode === 'column') f.orderTh = g.th;      // 指示がないあいだ、先頭の艦は今の向きのまま進む
+      if (g && f.mode === 'column' && !CFG.replay) f.orderTh = g.th;      // 再現モードでは、旗艦が沈んでも、針路表の針路を保つ（先頭艦の今の向きにしない）
+           // 指示がないあいだ、先頭の艦は今の向きのまま進む
     }
   }
   // 針路の指示。together=true は一斉回頭（全艦がその場で同時に向きを変える）、false は逐次回頭（先頭が曲がった場所で順に曲がる）
@@ -1011,9 +1063,37 @@
     else { if (f.mode === 'together') { f.line.sort(ahead(f.orderTh)); f.mode = 'column'; } f.orderTh = wrap(th); }
   }
 
+  // 再現モード: 旗艦の針路・速力を、表の時刻に切り替える。画面の上の時刻（13:39 から数える）も更新する
+  function replayStep() {
+    for (const f of [fleets.jp, fleets.ru]) {
+      const tb = TS_SCRIPT[f.navy]; let k = -1; for (let i = 0; i < tb.length; i++) if (clock >= tb[i].t) k = i;
+      if (k > CFG.replay.done[f.navy]) { CFG.replay.done[f.navy] = k; setCourse(f, (tb[k].c - 90) * DEG, false); f.orderV = tb[k].kn * KN; }
+    }
+    // 14:50 にスヴォーロフが舵の故障で右へ回り続けて列を離れる（日本語版）。故障は右回り（+1）。列の指揮は、次の艦（アレクサンドル3世）が先頭になって引き継ぐ
+    if (!CFG.replay.jammed && clock >= hm(14, 50)) { CFG.replay.jammed = true; const sv = byNavy.ru[0]; if (sv && sv.alive) jamRudder(sv, 900, 1); }      // スヴォーロフが先に沈んでいたら、故障は起こさない（別の艦に起こすと、別の艦が離脱してしまう）
+    CFG.replay.ev = CFG.replay.ev || {};
+    TS_EVENTS.forEach((e, i) => {
+      if (CFG.replay.ev[i] || clock < e.t) return; CFG.replay.ev[i] = true;
+      const f = divs.filter(q => q.navy === e.navy)[e.div]; if (!f) return;
+      if (e.detach) { f.ahead = null; f.ai = false; f.mode = 'column'; f.orderV = TS_SCRIPT[e.navy][0].kn * KN; }
+      setCourse(f, (e.c - 90) * DEG, !!e.tg);
+    });
+    // 資料の時刻に起こす出来事: 14:27 浅間が舵の損傷で列を離れる（日本語版・英語版。修理 6分は英語版、復帰は列の後ろへ追いついたとき）、14:50 オスリャービャが右へ大きく回頭して離脱（日本語版）、15:10 オスリャービャが沈没（日本語版 15:07 または 15:10、英語版 15:10）
+    const R = CFG.replay, byName = (navy, n) => byNavy[navy].find(q => q.name === n);
+    if (!R.asama && clock >= hm(14, 27)) { R.asama = true; const q = byName('jp', '浅間'); if (q && q.alive) jamRudder(q, 360, 1); }
+    if (!R.osl && clock >= hm(14, 50)) { R.osl = true; const q = byName('ru', 'オスリャービャ'); if (q && q.alive) jamRudder(q, 900, 1); }
+    if (!R.oslSink && clock >= hm(15, 10)) { R.oslSink = true; const q = byName('ru', 'オスリャービャ'); if (q && q.alive) { q.hp = 0; q.alive = false; sfx('sink', q.x, q.z); } }
+    if (!R.over && clock >= TS_END) {      // 再現の終わり: 時間を止め、結果の欄（もう一度）で始めの画面へ戻れるようにする。勝敗の文は出さない
+      R.over = true; running = false;
+      $('resultTitle').textContent = '日本海海戦（再現）　15:20'; $('resultText').hidden = true; $('result').hidden = false;
+    }
+    const sec = Math.floor(TS_T0 + clock), el = document.getElementById('tsClock');
+    if (el) { const t = String(Math.floor(sec / 3600)).padStart(2, '0') + ':' + String(Math.floor(sec / 60) % 60).padStart(2, '0'); if (el.textContent !== t) el.textContent = t; el.hidden = false; }
+  }
   // ---------- 1コマぶん進める ----------
   function sim(dt) {                    // dt はゲームの秒
     clock += dt;
+    if (CFG.replay) replayStep();
     for (const f of divs) command(f, dt);
     // 井内さんの隊が全部沈んだら、残っている味方の隊を引き継ぐ。表示の基準にする敵の隊も、残っている隊へ移す
     if (!aliveCount(fleets.jp)) { const nx = divs.find(f => f.navy === 'jp' && aliveCount(f)); if (nx) { fleets.jp = nx; nx.ai = false; nx.ahead = null; setSpeedButtons(Math.round(nx.orderV / KN)); } }
@@ -1043,7 +1123,7 @@
           else if (s.outT < CMD.haul || !tail) steer(s, s.outTh + s.outSide * CMD.haulDeg * DEG, capOf(s), dt);
           else follow(s, tail, dt);
         }
-        if (s.fire > 0) { s.fire -= dt; s.hp -= 0.02 * dt; if (s.hp <= 0) { s.hp = 0; s.alive = false; sfx('sink', s.x, s.z); continue; } }
+        if (s.fire > 0) { s.fire -= dt; s.hp -= 0.02 * dt; if (CFG.replay) s.hp = Math.max(s.hp, TS_HP_FLOOR); if (s.hp <= 0) { s.hp = 0; s.alive = false; sfx('sink', s.x, s.z); continue; } }
         gunnery(s, dt);
       }
     }
@@ -1386,36 +1466,6 @@
   }
 
   const eyeV = new THREE.Vector3(), dirV = new THREE.Vector3();
-  // ---------- スマホのカメラ ----------
-  // area: 上の段と下の操作盤に隠れない範囲（画面の px）。layoutPhone が、表示を測って入れる。
-  // 画面の中心ではなく area の中心に艦が来るように、描く範囲をずらす（offX・offY。camera.setViewOffset）
-  const area = { l: 0, t: 0, r: 1, b: 1 }; let offX = 0, offY = 0, autoAz = true;
-  const portrait = () => window.innerHeight > window.innerWidth;
-  // 縦の画面では、味方を手前、敵を奥に置く向き。横の画面では、味方と敵が左右に並ぶ向き
-  const facingAz = (me, foe) => portrait() ? Math.atan2(me.x - foe.x, me.z - foe.z) : Math.atan2(me.z - foe.z, foe.x - me.x);
-  // いまの向きのまま、pts の艦がすべて area に収まる、見る点と距離を求める
-  function fitArea(pts, az, el) {
-    const h = window.innerHeight, th = Math.tan(17.5 * DEG), tx = th * (area.r - area.l) / h * 0.86, ty = th * (area.b - area.t) / h * 0.86;      // 0.86: 名札と艦の長さの分の余白（仮の値）
-    const sa = Math.sin(az), ca = Math.cos(az), se = Math.sin(el), ce = Math.cos(el);
-    let gx = 0, gz = 0, D = 1800; for (const s of pts) { gx += s.x / pts.length; gz += s.z / pts.length; }
-    for (let k = 0; k < 8; k++) {
-      D = 0;
-      const q = pts.map(s => { const dx = s.x - gx, dz = s.z - gz, back = dx * sa + dz * ca; return [dx * ca - dz * sa, -back * se, -back * ce]; });      // 画面の右・上・奥
-      for (const [x, y, f] of q) D = Math.max(D, Math.abs(x) / tx - f, Math.abs(y) / ty - f);
-      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-      for (const [x, y, f] of q) { const d = Math.max(1, D + f); x0 = Math.min(x0, x / d); x1 = Math.max(x1, x / d); y0 = Math.min(y0, y / d); y1 = Math.max(y1, y / d); }
-      const mx = (x0 + x1) / 2 * D * 0.9, my = (y0 + y1) / 2 * D * 0.9 / Math.max(0.2, se);
-      gx += ca * mx - sa * my; gz += -sa * mx - ca * my;
-    }
-    return [gx, gz, clamp(D, 1800, 24000)];
-  }
-  function shiftView(dt, on) {
-    const w = window.innerWidth, h = window.innerHeight, k = 1 - Math.exp(-dt * 6);
-    const wx = on ? w / 2 - (area.l + area.r) / 2 : 0, wy = on ? h / 2 - (area.t + area.b) / 2 : 0;
-    offX += (wx - offX) * k; offY += (wy - offY) * k;
-    if (Math.abs(offX) + Math.abs(offY) < 0.5) { if (camera.view && camera.view.enabled) camera.clearViewOffset(); }
-    else camera.setViewOffset(w, h, offX, offY, w, h);
-  }
   function updateCamera(dt) {
     const me = fleets && leaderOf(fleets.jp), foe = me && enemyLead('jp', me.x, me.z);
     if (me) {
@@ -1429,12 +1479,6 @@
         gx = (x0 + x1) / 2; gz = (z0 + z1) / 2;
         const r = hypot(x1 - x0, z1 - z0) / 2 + 100 * CFG.shipScale, safeW = clamp(1 - 480 / window.innerWidth, 0.45, 0.85);
         want = clamp(Math.max(2 * r / (0.63 * camera.aspect * safeW), 2 * r / 0.72) + 300, 1800, 16000);
-        if (phone()) {
-          // 縦の画面では、指で回すまで、敵がいつも画面の奥（上）に来るようにゆっくり向きを合わせる（毎秒6°まで）
-          if (autoAz && portrait() && !view.focus) view.az += clamp(wrap(facingAz(me, foe) - view.az), -6 * DEG * dt, 6 * DEG * dt);
-          const pts = []; for (const f of [fleets.jp, foe.fleet]) for (const s of f.ships) if (s.alive) pts.push(s);
-          [gx, gz, want] = fitArea(pts, view.az, view.el);
-        }
       }
       view.tx += (gx - view.tx) * k; view.tz += (gz - view.tz) * k;
       view.dist += (want * view.zoom - view.dist) * k;
@@ -1444,12 +1488,11 @@
       orderLine.geometry.attributes.position.needsUpdate = true;
     }
     // 一覧で選んだ艦を、近くから追いかけて見る（ホイールで寄り引き、ドラッグで回す）
-    if (view.focus) { const s = view.focus; view.tx = s.x; view.tz = s.z; view.dist = s.model.length * CFG.shipScale * (phone() ? Math.max(1.5, 1.7 * window.innerHeight / (area.r - area.l)) : 1.5) * view.zoom; }      // スマホの縦の画面では、艦の全長が横幅に入る距離まで離れる
+    if (view.focus) { const s = view.focus; view.tx = s.x; view.tz = s.z; view.dist = s.model.length * CFG.shipScale * 1.5 * view.zoom; }
     if (view.lock) { view.tx = view.lock.x; view.tz = view.lock.z; view.dist = view.lock.dist; }   // 確認用: 見る場所を固定する
     const fs = view.focus, br = view.mode === 'bridge' && fs && fs.model.bridge;
     const fov = br ? (view.bino ? 8.5 : view.fov) : 35, near = br ? 0.25 * CFG.shipScale : 10;
     if (camera.fov !== fov || camera.near !== near) { camera.fov = fov; camera.near = near; camera.updateProjectionMatrix(); }
-    shiftView(dt, phone() && !br);
     if (br) {
       // 艦橋に立つ: 目の高さは床から1.62m。向きは艦首を基準に、ドラッグで見回す。横揺れ・縦揺れで目の位置は動くが、水平線は傾けない
       fs.group.updateMatrixWorld(true);
@@ -1547,10 +1590,6 @@
     $('cmd').hidden = !gap; $('helm').classList.toggle('off', gap);
     if (gap) $('cmdV').textContent = 'あと' + Math.ceil(fleets.jp.cmdGap / CFG.timeScale) + '秒';
     $('ownCount').textContent = navyAlive('jp') + '隻'; $('foeCount').textContent = navyAlive('ru') + '隻';
-    for (const [id, el] of [['jp', $('ownSum')], ['ru', $('foeSum')]]) {      // 艦隊全体の耐久（スマホで一覧を畳んでいるときに出す棒）
-      const hp = byNavy[id].reduce((c, s) => c + (s.alive ? s.hp : 0), 0) / byNavy[id].length;
-      el.style.width = hp.toFixed(0) + '%'; el.className = hp < 30 ? 'crit' : hp < 60 ? 'low' : '';
-    }
     const me = leaderOf(fleets.jp), foe = me && enemyLead('jp', me.x, me.z);
     $('rangeV').textContent = me && foe ? Math.round(hypot(foe.x - me.x, foe.z - me.z) / 10) * 10 + ' m' : '—';
     $('courseV').textContent = String(compass(fleets.jp.orderTh)).padStart(3, '0') + '°';
@@ -1586,7 +1625,7 @@
     setTimeout(() => {
       running = false;
       $('resultTitle').textContent = won ? '勝利' : '敗北';
-      $('resultText').textContent = won ? '敵艦隊をすべて沈めました。' : '味方の艦隊がすべて沈みました。';
+      $('resultText').hidden = false; $('resultText').textContent = won ? '敵艦隊をすべて沈めました。' : '味方の艦隊がすべて沈みました。';
       $('result').hidden = false;
     }, 6000);
   }
@@ -1595,9 +1634,9 @@
   function setSpeedButtons(kn) {
     for (const b of $('speedSeg').children) b.classList.toggle('on', +b.dataset.kn === kn);
   }
-  function orderSpeed(kn) { if (!fleets || fleets.jp.cmdGap > 0) return false; fleets.jp.orderV = kn * KN; setSpeedButtons(kn); return true; }
+  function orderSpeed(kn) { if (!fleets || fleets.jp.cmdGap > 0 || CFG.replay) return false; fleets.jp.orderV = kn * KN; setSpeedButtons(kn); return true; }
   function orderCourse(th, px, pz) {
-    if (!fleets || !running || fleets.jp.cmdGap > 0) return false;      // 指揮が途切れているあいだは、指示を出せない
+    if (!fleets || !running || fleets.jp.cmdGap > 0 || CFG.replay) return false;      // 指揮が途切れているあいだは、指示を出せない
     setCourse(fleets.jp, th, CFG.turn === 'together');
     if (px !== undefined) { marker.position.set(px, 2.5, pz); marker.visible = true; markerT = 0; }
     return true;
@@ -1611,12 +1650,10 @@
   }
   const ptrs = new Map();
   let pinch = 0, moved = 0;
-  let slop = 6;      // これより動いたら、押したのではなく、なぞったとみなす（px）。指は押すだけでも少し動くので広めにする
   canvas.addEventListener('pointerdown', e => {
     canvas.setPointerCapture(e.pointerId);
     ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    slop = e.pointerType === 'touch' ? 14 : 6;
-    if (ptrs.size === 1) moved = closeSheets() ? 99 : 0;      // 開いている一覧や設定があれば、海を押すと閉じるだけにする（針路は変えない）
+    if (ptrs.size === 1) moved = 0;
     if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; pinch = hypot(a.x - b.x, a.y - b.y); moved = 99; }
   });
   canvas.addEventListener('pointermove', e => {
@@ -1629,13 +1666,13 @@
       pinch = d; return;
     }
     moved += Math.abs(dx) + Math.abs(dy);
-    if (moved > slop && view.mode === 'bridge') { const k = view.bino ? 0.14 : 1; view.by -= dx * 0.004 * k; view.bp = clamp(view.bp + dy * 0.003 * k, -1.1, 1.1); }      // 双眼鏡では、ゆっくり動かす
-    else if (moved > slop) { autoAz = false; view.az -= dx * 0.005; view.el = clamp(view.el + dy * 0.004, (view.focus ? 0.4 : 10) * DEG, 86 * DEG); }      // 艦を近くで見ているときは、水面すれすれまで下げられる
+    if (moved > 6 && view.mode === 'bridge') { const k = view.bino ? 0.14 : 1; view.by -= dx * 0.004 * k; view.bp = clamp(view.bp + dy * 0.003 * k, -1.1, 1.1); }      // 双眼鏡では、ゆっくり動かす
+    else if (moved > 6) { view.az -= dx * 0.005; view.el = clamp(view.el + dy * 0.004, (view.focus ? 0.4 : 10) * DEG, 86 * DEG); }      // 艦を近くで見ているときは、水面すれすれまで下げられる
   });
   const up = e => {
     if (!ptrs.has(e.pointerId)) return;
     ptrs.delete(e.pointerId);
-    if (e.type === 'pointerup' && ptrs.size === 0 && moved <= slop && e.button === 0) {
+    if (e.type === 'pointerup' && ptrs.size === 0 && moved <= 6 && e.button === 0) {
       const me = fleets && leaderOf(fleets.jp), p = seaPoint(e.clientX, e.clientY);
       if (me && p && running && orderCourse(Math.atan2(p.z - me.z, p.x - me.x), p.x, p.z)) FleetSound.play('bell', 0, 0.45);
     }
@@ -1674,20 +1711,16 @@
   // 一覧の艦を押すと、その艦を近くから見る。もう一度押すか Esc で、全体の画面へ戻る
   function focusShip(s) {
     if (view.mode === 'bridge') setViewMode('out');
-    if (view.focus === s || !s) { view.focus = null; view.zoom = 1; view.el = 40 * DEG; if (phone()) faceFoe(); }
+    if (view.focus === s || !s) { view.focus = null; view.zoom = 1; view.el = 40 * DEG; }
     else { view.focus = s; view.zoom = 1; view.el = 16 * DEG; view.az = s.th + (s.navy === 'jp' ? 0.5 : -0.5) - Math.PI / 2; }
     document.body.classList.toggle('focusing', !!view.focus);
     updateHud();
   }
   // 一覧の見出し（艦隊の名前と隻数）を押すと、一覧を畳む・開く
-  for (const id of ['own', 'foe']) $(id).querySelector('.side').addEventListener('click', () => {
-    const open = $(id).classList.contains('fold');
-    if (phone()) closeSheets();
-    $(id).classList.toggle('fold', !open);
-  });
+  for (const id of ['own', 'foe']) $(id).querySelector('.side').addEventListener('click', () => $(id).classList.toggle('fold'));
   for (const id of ['ownList', 'foeList']) $(id).addEventListener('click', e => {
     const row = e.target.closest('.ship'); if (!row) return;
-    for (const [s, r] of rows) if (r.d === row) { closeSheets(); return focusShip(s); }
+    for (const [s, r] of rows) if (r.d === row) return focusShip(s);
   });
   // 眺めるモードでは、注目する艦を外さない（外すと要目の欄や詳細版が見る艦を失い、眺めるモードが壊れる。前は Esc で外れていた）
   window.addEventListener('keydown', e => { if (e.key === 'Escape' && view.focus && !CFG.view) focusShip(null); });
@@ -1715,60 +1748,6 @@
     el.addEventListener('click', e => { const b = e.target.closest('button'); if (b) { setShadowOn(b.dataset.v === 'on'); mark(); } });
     mark();
   }
-  // ---------- スマホの配置 ----------
-  // 開いている一覧・設定・要目を閉じる。閉じた物があれば true（パソコンでは何もしない）
-  const SHEETS = [['tuning', 'setBtn'], ['picking', 'pickBtn'], ['reading', 'factBtn']];
-  function setSheet(cls, on) { document.body.classList.toggle(cls, on); const b = $(SHEETS.find(q => q[0] === cls)[1]); b.classList.toggle('on', on); b.setAttribute('aria-expanded', String(on)); }
-  function closeSheets() {
-    if (!phone()) return false;
-    let any = false;
-    for (const [cls] of SHEETS) if (document.body.classList.contains(cls)) { setSheet(cls, false); any = true; }
-    for (const id of ['own', 'foe']) if (!$(id).classList.contains('fold')) { $(id).classList.add('fold'); any = true; }
-    return any;
-  }
-  for (const [cls, id] of SHEETS) $(id).addEventListener('click', () => { const on = !document.body.classList.contains(cls); closeSheets(); setSheet(cls, on); });
-  $('allBtn').addEventListener('click', () => focusShip(null));
-  // 味方と敵の並びに、カメラの向きを合わせ直す
-  function faceFoe() {
-    const me = fleets && leaderOf(fleets.jp), foe = me && enemyLead('jp', me.x, me.z);
-    autoAz = true; if (me && foe && !CFG.view) view.az = facingAz(me, foe);
-  }
-  // 上の段と下の操作盤を測って、隠れない範囲（area）と、操作盤の高さ（--dock）を決める
-  function layoutPhone() {
-    if (!phone()) return;
-    const w = window.innerWidth, h = window.innerHeight, box = id => { const r = $(id).getBoundingClientRect(); return r.height ? r : null; };
-    const viewing = !!CFG.view, dock = box(viewing ? 'viewBar' : 'helm'), top = viewing ? box('viewTop') : box('range'), facts = viewing && box('facts');
-    area.l = 0; area.r = w; area.t = top ? top.bottom : 0; area.b = dock ? dock.top : h;
-    if (facts) { if (portrait()) area.t = facts.bottom; else area.r = facts.left; }
-    if (dock) document.documentElement.style.setProperty('--dock', Math.round(dock.height) + 'px');
-  }
-  {
-    // 画面の向きや大きさが変わって、スマホの配置に出入りしたとき
-    let was = null;
-    const sync = () => {
-      const now = phone() ? (portrait() ? 'p' : 'l') : 'pc';
-      if (now !== was) {
-        for (const id of ['own', 'foe']) $(id).classList.toggle('fold', now !== 'pc');
-        for (const [cls] of SHEETS) setSheet(cls, false);
-        if (was && now !== 'pc' && !view.focus) faceFoe();
-        was = now;
-      }
-      document.documentElement.style.removeProperty('--dock'); layoutPhone();
-    };
-    window.addEventListener('resize', sync); sync();
-  }
-  // 描くのが追いつかないスマホでは、画素の細かさを1段ずつ下げ、それでも遅ければ影を消す。
-  //   1.5秒ごとに、1コマの平均が 40ミリ秒（毎秒25コマ）より長ければ1段下げる。上げ直すことはしない。値は仮の値
-  let qN = 0, qT = 0;
-  function tuneQuality(ms) {
-    if (!phone() || !running || document.hidden || ms > 500) { qN = qT = 0; return; }
-    qN++; qT += ms; if (qT < 1500) return;
-    const avg = qT / qN; qN = qT = 0;
-    if (avg <= 40) return;
-    if (pxRatio > 0.75) { pxRatio = Math.max(0.75, pxRatio - 0.25); renderer.setPixelRatio(pxRatio); resize(); }
-    else if (shadowOn) { setShadowOn(false); for (const b of $('shadowSeg').children) b.classList.toggle('on', b.dataset.v === 'off'); }
-  }
-
   let pickN = 1;
   $('sizeSeg').addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
@@ -1780,7 +1759,8 @@
     CFG.ru = b.dataset.v;
     for (const c of $('ruSeg').children) c.classList.toggle('on', c === b);
   });
-  $('goBtn').addEventListener('click', () => { $('start').hidden = true; FleetSound.resume(); startBattle(pickN); if (phone() && portrait()) faceFoe(); });
+  $('goBtn').addEventListener('click', () => { $('start').hidden = true; FleetSound.resume(); startBattle(pickN); });
+  $('tsBtn').addEventListener('click', () => { $('start').hidden = true; FleetSound.resume(); startBattle('tsushima'); });
   $('againBtn').addEventListener('click', () => { $('result').hidden = true; $('start').hidden = false; });
 
   // ---------- 艦を眺めるモード ----------
@@ -2101,15 +2081,12 @@
     const all = byNavy.jp.concat(byNavy.ru), s = all.find(q => q.key === key); if (!s) return;
     const prev = view.focus;
     if (prev && prev !== s) { removeCrew(prev); $('crew').textContent = ''; crewTags = []; }
-    const rest = all.filter(q => q !== s && q.alive && !q.detailed), more = (q, next) => loadDetail(q.model.id, det => { if (det && CFG.view && q.alive && !q.detailed) attachDetail(q, det); if (next) setTimeout(next, 60); });
-    if (!phone()) for (const q of rest) more(q);
+    for (const q of all) if (q !== s && q.alive && !q.detailed) loadDetail(q.model.id, det => { if (det && CFG.view && q.alive && !q.detailed) attachDetail(q, det); });
     CFG.view = key; view.focus = s;
     if (!prev) { view.zoom = 1.0; view.el = 12 * DEG; view.az = Math.PI / 2 - (s.th + 0.9); }      // 最初は船首の斜め前から
     setViewMode(viewSel);
     showFacts(key, s);
-    const nextOne = () => { const q = CFG.view && view.focus === s && rest.shift(); if (q) more(q, nextOne); };      // スマホでは、見ている艦を先に出し、ほかの艦は1隻ずつ足す（まとめて足すと、しばらく固まるため）
-    loadDetail(s.model.id, det => { if (det && view.focus === s) { if (!s.detailed) attachDetail(s, det); addCrew(s, key); } if (phone()) setTimeout(nextOne, 60); });
-    $('pickBtn').textContent = SHIP[key][0] + ' ▾';
+    loadDetail(s.model.id, det => { if (det && view.focus === s) { if (!s.detailed) attachDetail(s, det); addCrew(s, key); } });
   }
   function startView(key) {
     if (!CFG.view) {
@@ -2124,19 +2101,18 @@
   }
   function setDemoGuns(v) { CFG.demoGuns = !!v; $('gunBtn').classList.toggle('on', CFG.demoGuns); $('gunBtn').setAttribute('aria-pressed', String(CFG.demoGuns)); }
   function endView() {
-    closeSheets(); setDemoGuns(false); CFG.view = null; CFG.peace = false; CFG.timeScale = CFG.savedTime; view.mode = 'orbit'; document.body.classList.remove('onbridge'); $('crew').textContent = ''; crewTags = [];
+    setDemoGuns(false); CFG.view = null; CFG.peace = false; CFG.timeScale = CFG.savedTime; view.mode = 'orbit'; document.body.classList.remove('onbridge'); $('crew').textContent = ''; crewTags = [];
     document.body.classList.remove('viewing'); $('start').hidden = false;
     startBattle(pickN); running = false; orderLine.visible = false;
   }
   {
     const el = $('galleryList');
     // 一覧は隊列の順（SETUPS.fleetview の順）。隊の名前の見出しを入れる
-    let side = 'jp';
     for (const d of SETUPS.fleetview) {
-      const hd = document.createElement('div'); hd.className = d.navy === side ? 'gh' : 'gh brk'; side = d.navy; hd.textContent = (d.navy === 'jp' ? '日本 ' : 'ロシア ') + d.name; el.appendChild(hd);
+      const hd = document.createElement('div'); hd.className = 'gh'; hd.textContent = (d.navy === 'jp' ? '日本 ' : 'ロシア ') + d.name; el.appendChild(hd);
       for (const key of d.ships) { const b = document.createElement('button'); b.type = 'button'; b.dataset.key = key; b.textContent = SHIP[key][0]; el.appendChild(b); }
     }
-    el.addEventListener('click', e => { const b = e.target.closest('button'); if (b) { closeSheets(); startView(b.dataset.key); } });
+    el.addEventListener('click', e => { const b = e.target.closest('button'); if (b) startView(b.dataset.key); });
     $('viewBtn').addEventListener('click', () => { FleetSound.resume(); startView('mikasa'); });
     $('viewBack').addEventListener('click', endView);
     $('gunBtn').addEventListener('click', () => setDemoGuns(!CFG.demoGuns));
@@ -2146,22 +2122,20 @@
   // ---------- まわす ----------
   let last = performance.now(), hudT = 0;
   function frame(now) {
-    tuneQuality(now - last);
     const dt = Math.min(0.05, (now - last) / 1000); last = now;
     step(dt);
     animateSea(dt);
     updateCamera(dt);
     updateShadow();
-    hudT += dt; if (hudT > 0.2) { hudT = 0; updateHud(); layoutPhone(); }
+    hudT += dt; if (hudT > 0.2) { hudT = 0; updateHud(); }
     placeTags();
     renderer.render(scene, camera);
     requestAnimationFrame(frame);
   }
   resize();
   startBattle(CFG.n); running = false; orderLine.visible = false;   // 出撃前は、艦隊を並べた絵を背景に見せる
-  layoutPhone(); updateCamera(1); updateHud(); updateShadow();
+  updateCamera(1); updateHud(); updateShadow();
   requestAnimationFrame(frame);
-  $('goBtn').textContent = '出撃'; $('goBtn').disabled = $('viewBtn').disabled = false;      // 読み込みが終わるまでは、押せないようにしてある（index.html）
 
   // 確認用（自動の検査から使う）
   window.__fleet = {
@@ -2191,6 +2165,10 @@
     info: () => ({ calls: renderer.info.render.calls, tris: renderer.info.render.triangles, particles: P.n, pmax: PMAX }),      // 確認用: particles は今の粒の数（PMAX-600 を超えると新しい粒が出なくなる）      // 確認用: 1コマの描画の回数と三角形の数
     // 確認用: 砲塔 ti の k 本目の砲身の先（砲口）の、いまの世界の位置。反動で下がっている分は戻した位置。shellStarts は、飛んでいる砲弾が出た位置
     tip(side, i, ti, k = 0) { const s = byNavy[side][i], t = s.turrets[ti], v = new THREE.Vector3(t.len, 0, t.barrels > 1 ? (k ? t.gap : -t.gap) : 0); s.group.updateMatrixWorld(true); t.pivot.updateWorldMatrix(true, false); t.pivot.localToWorld(v); return [v.x, v.y, v.z]; },
+    shellCam: () => { let d = 1e9; for (const q of shells) { if (q.t < 0) continue; const u = q.t / q.T, e = shellEnd(q); const p = new THREE.Vector3(q.x0 + (e.x - q.x0) * u, q.y0 + (e.y - q.y0) * u + 4 * q.h * u * (1 - u), q.z0 + (e.z - q.z0) * u); const dd = p.distanceTo(camera.position); p.project(camera); if (p.z < 1 && Math.abs(p.x) < 0.85 && Math.abs(p.y) < 0.85) d = Math.min(d, dd); } return Math.round(d); },      // 確認用: 画面の中（端を除く）に写っている、飛んでいる弾のカメラからの最短距離
+    shellPx() { const sa = pSize.array, pa = pPos.array, n = pGeo.drawRange.count, v = new THREE.Vector3(); let m = 0, dm = 0; const sc = pMat.uniforms.scale.value; for (let i = P.n; i < n; i++) { v.set(pa[i * 3], pa[i * 3 + 1], pa[i * 3 + 2]).applyMatrix4(camera.matrixWorldInverse); const d = -v.z; if (d <= 0) continue; const px = sa[i] * sc / d; if (px > m) { m = px; dm = d; } } return { maxPx: +m.toFixed(1), at: Math.round(dm), H: renderer.getDrawingBufferSize(new THREE.Vector2()).y }; },      // 確認用: 飛んでいる弾の光の、画面での最大の大きさ（px）とそのカメラからの距離
+    ts: () => ({ on: !!CFG.replay, clock, alive: { jp: byNavy.jp.filter(q => q.alive).length, ru: byNavy.ru.filter(q => q.alive).length, ruNames: byNavy.ru.filter(q => !q.alive).map(q => q.name) }, nearest: (() => { const l = fleets.ru.line.find(q => q.alive); if (!l) return null; let m = Infinity, nm = ''; for (const q of byNavy.jp) if (q.alive) { const d = Math.hypot(q.x - l.x, q.z - l.z); if (d < m) { m = d; nm = q.name; } } return [Math.round(m), nm]; })(), ruLead: (q => q ? [q.x, q.z, q.th, q.name || q.key || ''] : null)(fleets.ru.line.find(q => q.alive)), jam: byNavy.ru.map(q => !!q.jam), shells: { jp: shells.filter(q => q.from && q.from.navy === 'jp').length, ru: shells.filter(q => q.from && q.from.navy === 'ru').length }, jp: byNavy.jp.map(q => [q.x, q.z, q.th]), ru: byNavy.ru.map(q => [q.x, q.z, q.th]) }),      // 確認用: 再現モードの時刻（13:39 からの秒）と全艦の位置・向き
+    nearParticles(side, i, R = 400) { const s = byNavy[side][i], out = []; for (let k = 0; k < P.n; k++) { const dx = P.x[k * 3] - s.x, dz = P.x[k * 3 + 2] - s.z; if (Math.hypot(dx, dz) > R * CFG.shipScale) continue; out.push({ dx: Math.round(dx), dy: Math.round(P.x[k * 3 + 1]), dz: Math.round(dz), age: +(1 - P.life[k] / P.max[k]).toFixed(3), s: Math.round(P.s0[k] + (P.s1[k] - P.s0[k]) * (1 - P.life[k] / P.max[k])), a: +P.c[k * 4 + 3].toFixed(2), dr: P.dr[k], ra: P.ra[k], vx: Math.round(P.v[k * 3]), vy: Math.round(P.v[k * 3 + 1]), vz: Math.round(P.v[k * 3 + 2]) }); } return out; },      // 確認用: 艦の近くの粒（煙の調べ用）
     shellStarts: () => shells.map(q => [q.x0, q.y0, q.z0]),
     // 確認用: 艦 side/i が撃って飛んでいる弾の出た位置と、いまの砲口の位置を、どちらもその艦から見た位置（前 x・横 z・高さ y、m）にして同じコマで返す。
     // 弾は撃った瞬間の艦の位置と向きで、砲口はいまの艦の位置と向きで直すので、撃ってから読むまでに艦が進んでもずれない

@@ -358,10 +358,11 @@ def sup_width(defn, f):
     raise ValueError(f"位置 {f} が上部構造の外にある")
 
 
-def top_floor(tr):
+def top_floor(tr, tower_r=0):
     """見張り台の床と壁の寸法（CadKit の単位。0.1m）。床の厚み0.2m、壁の厚み0.15m、上り口の穴（半径0.35m）は柱から片側へ寄せる。仮の値"""
     # 穴は柱の後ろ（艦尾の側）に寄せる。前の側には探照灯が載るので（朝日の写真で、探照灯は見張り台の艦首の側に見える）
-    return {"t": 2, "wall_t": 1.5, "hole": (-max(6 + 4, tr * 0.55), 3.5)}
+    # tower_r: マストの下が太い塔の艦（"tower"）は、穴を塔の外に出す。書いていない艦は 0 で、今までと同じ位置
+    return {"t": 2, "wall_t": 1.5, "hole": (-max(6 + 4, tr * 0.55, tower_r + 4.5), 3.5)}
 
 
 def top_wall(th):
@@ -387,7 +388,7 @@ def tops_of(defn):
         ms_ = mast_spec(defn, m)
         x = -L / 2 + m["f"] * L
         for ty, tr, th in ms_["tops"]:
-            fl_ = top_floor(tr)
+            fl_ = top_floor(tr, tub_tower_r(ms_, ty))
             mast_r = tub_mast_r(ms_, ty)
             x = -L / 2 + m["f"] * L + tub_dx(ms_, ty)
             if not top_standable(tr, mast_r):          # 小さくて人が立てない見張り台は、形だけ桶にして、立てる範囲には入れない
@@ -427,7 +428,7 @@ def mast_spec(defn, m):
         joints = [(heel, top, 3, 9)]
     poles = [(None, lower, 6, 0)] + [tuple(j) for j in joints]
     return {"top": top, "lower": lower, "tops": tops, "yards": yards, "shrouds": m.get("shrouds", 3), "poles": poles,
-            "arms": m.get("arms"), "top_lights": m.get("top_lights"),
+            "arms": m.get("arms"), "top_lights": m.get("top_lights"), "tower": m.get("tower", ()),
             "shroud_y": m.get("shroud_y", max(t[0] for t in tops) - 2 if m.get("tops") else mid - 12),
             "spread": m.get("spread", 22), "gaff": m.get("gaff", aft_most)}
 
@@ -437,9 +438,14 @@ def tub_dx(sp, ty):
     return pole_dx(sp, ty) if ty >= sp["lower"] else 0
 
 
+def tub_tower_r(sp, ty):
+    """見張り台の中を通る太い塔（"tower"）の半径。塔の無い艦と、塔が桶の中を通らない見張り台は 0"""
+    return max([tr_ for y0, y1, tr_ in sp.get("tower", ()) if y0 < ty + 19 and y1 > ty] or [0])
+
+
 def tub_mast_r(sp, ty):
     """見張り台の中で人が避ける柱の半径（桶の中心から）。継いだ柱が桶の中（床から1.9m）を通るときは、その柱の外側まで"""
-    r = top_mast_r(ty, sp["lower"])
+    r = max(top_mast_r(ty, sp["lower"]), tub_tower_r(sp, ty))
     dc = tub_dx(sp, ty)
     for y0, y1, pr, d in sp["poles"][1:]:
         if y0 < ty + 19 and y1 > ty:
@@ -808,6 +814,8 @@ def build(defn):
         ms_ = mast_spec(defn, m)
         top, lower = ms_["top"], ms_["lower"]
         vcyl("mast", x, 0, 6, y0, lower)                   # 太い下の柱
+        for t0_, t1_, tr_ in ms_["tower"]:                 # マストの下の太い白い塔（ウシャーコフ級。"tower": [(下の端, 上の端, 半径), ...]。下の端 0 は甲板から）
+            vcyl("sup", x, 0, tr_, max(t0_, y0), t1_)
         pl_ = ms_["poles"]
         for k in range(1, len(pl_)):                       # 継いだ上の柱と、重なりの上下を止める帯（下の柱の先の帽子と、上の柱の根元の台）
             a0, a1, ar, ad = pl_[k - 1]
@@ -824,12 +832,18 @@ def build(defn):
         x_m = x
         for ty, tr, th in ms_["tops"]:                     # 見張り台（戦闘檣楼）: 人が中に立てる桶の形。床（上り口の穴つき）と、まわりの薄い壁。上は開いている
             x = x_m + tub_dx(ms_, ty)
-            fl_ = top_floor(tr)
+            fl_ = top_floor(tr, tub_tower_r(ms_, ty))
             shapes_ = [{"type": "circle", "cx": x, "cy": 0, "r": tr}]
             if top_standable(tr, tub_mast_r(ms_, ty)):  # 上り口の穴は、人が立てる大きさの見張り台だけ
                 shapes_.append({"type": "circle", "cx": x + fl_["hole"][0], "cy": 0, "r": fl_["hole"][1]})
             cmd("sketch.create", {"plane": "floor", "offset": ty, "shapes": shapes_})
             cmd("extrude", {"depth": fl_["t"], "mode": "new", "label": "mast"})
+            if m.get("cone") and (ty, tr, th) == ms_["tops"][0]:   # 見張り台の下面を、下へ細くなる逆さの円錐（段を重ねて近づける）。"cone": 円錐の深さ（オスリャービャ。写真で白い円錐形の底）
+                cd_, ns_ = m["cone"], 4
+                for q_ in range(ns_):
+                    rq_ = tr - (tr - 4) * (q_ + 0.5) / ns_
+                    cmd("sketch.create", {"plane": "floor", "offset": ty - cd_ * (q_ + 1) / ns_, "shapes": [{"type": "circle", "cx": x, "cy": 0, "r": rq_}]})
+                    cmd("extrude", {"depth": cd_ / ns_, "mode": "new", "label": "mast"})
             cmd("sketch.create", {"plane": "floor", "offset": ty + fl_["t"], "shapes": [{"type": "circle", "cx": x, "cy": 0, "r": tr},
                                                                                      {"type": "circle", "cx": x, "cy": 0, "r": tr - fl_["wall_t"]}]})
             cmd("extrude", {"depth": top_wall(th), "mode": "new", "label": "mast"})
@@ -915,6 +929,14 @@ def build(defn):
                 vpoly("sup", house_round_plan(x, h0, h1, hw_), y + dd, y + td)
             else:
                 vbox("sup", x + h0, x + h1, 22, y + dd, y + td)
+        elif b.get("aft_plan"):
+            # 後ろの艦橋を側面図の高さと前後で組む（八雲。Jane's 型の側面図）。"aft_plan": {"block": (後ろ, 前, 片幅, 上面の高さ), "house": (後ろ, 前, 片幅, 下の高さ, 上の高さ),
+            #   "floor": (後ろ, 前, 片幅, 下の高さ, 上の高さ), "post": (前後, 半径, 下の高さ, 上の高さ)}。前後は艦橋の中心からの距離（+ が艦首）、高さは上部構造の屋根から
+            ap_ = b["aft_plan"]
+            bk_ = ap_["block"]; vbox("sup", x + bk_[0], x + bk_[1], bk_[2], y, y + bk_[3])
+            hs_ = ap_["house"]; vbox("sup", x + hs_[0], x + hs_[1], hs_[2], y + hs_[3], y + hs_[4])
+            fl_ = ap_["floor"]; vbox("barb", x + fl_[0], x + fl_[1], fl_[2], y + fl_[3], y + fl_[4])
+            ps_ = ap_["post"]; vcyl("sup", x + ps_[0], 0, ps_[1], y + ps_[2], y + ps_[3])
         else:
             a0, a1 = x + b.get("deck_from", -46), x + b.get("deck_to", 14)
             if b.get("open"):                              # 床の下が箱でなく、柱と腕木で支えた吹きさらし（三笠は1905年の写真）
@@ -1435,6 +1457,9 @@ def build_detail(defn):
             x = x + dx                                     # ここから下の羅針艦橋の物は、海図室といっしょにずらす
         else:
             deck_y, x0, x1 = y + 20, x + b.get("deck_from", -46), x + b.get("deck_to", 14)
+            if b.get("aft_plan"):                          # 側面図で組んだ後ろの艦橋: 手すり・探照灯・床の下の柱を、その台の高さと範囲に合わせる（合わせないと、前の高さのまま箱の上に残る）
+                fl_ = b["aft_plan"]["floor"]
+                deck_y, x0, x1, wing = y + fl_[4], x + fl_[0], x + fl_[1], fl_[2]
             if b.get("house"):                             # 後ろの艦橋の小さな部屋: 側面の窓と、屋根の上の手すり（人が立つ床）
                 q0, q1, qw = b["house"]
                 nw = b.get("windows", 3)
@@ -1513,7 +1538,8 @@ def build_detail(defn):
         if b.get("deck_plan"):
             continue                                       # 床の形を多角形で持つ艦は、手すりと探照灯を上で付けた
         if deck_y - 2 > y + 1:                             # 床が屋根に直に載る艦（ナヴァリン）は、床の下の柱を立てない
-            posts("rail", [(xx, sd * wing * 0.92) for xx in (x0 + 4, x1 - 4) for sd in (1, -1)], 1.1, y, deck_y - 2, 6)
+            xa_ = max(x0 + 4, X(rows[0][0]) + 4) if b.get("aft_plan") else x0 + 4      # 柱は上部構造の屋根の上だけに立てる
+            posts("rail", [(xx, sd * wing * 0.92) for xx in (xa_, x1 - 4) for sd in (1, -1)], 1.1, y, deck_y - 2, 6)
         rp = [(x0, -wing), (x1, -wing), (x1, wing), (x0, wing), (x0, -wing)]
         posts("rail", rp[:4], 0.5, deck_y, deck_y + 9, 6)
         for a, c in zip(rp, rp[1:]):
@@ -1534,7 +1560,7 @@ def build_detail(defn):
         for ty, tr, th in ms_["tops"]:
             if not top_standable(tr, tub_mast_r(ms_, ty)):
                 continue
-            hx_ = mx_ + tub_dx(ms_, ty) + top_floor(tr)["hole"][0]
+            hx_ = mx_ + tub_dx(ms_, ty) + top_floor(tr, tub_tower_r(ms_, ty))["hole"][0]
             for zz in (-1.8, 1.8):
                 rod_mesh("rail", (hx_, ty, zz), (hx_, ty - 40, zz), 0.3, 4)
             for k in range(1, 10):
