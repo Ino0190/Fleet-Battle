@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""GitHub に置く用の一式を、別のフォルダに組む（push はしない）。
+
+  python3 tools/make_public.py [出力フォルダ] [commit]
+
+- 出力フォルダの既定は、このリポジトリの隣の FleetBattle-public。commit の既定は HEAD。
+- 中身は作業フォルダからではなく、指定した commit から取り出す（作業中の書きかけのファイルを混ぜないため）。
+- 入れる物: ゲームを動かすのに要る物だけ（index.html、game.js、sound.js、vendor/、ships/*.js、research/commanders.js）と、README.md。
+- 入れない物: shots/（確認用の絵）、ships/*.obj と *.cadkit.json、tools/、NOTES.md、ref/（資料の写真。ライセンスを1枚ずつ確かめていない）、
+  research/ の資料（commanders.js 以外）、sound_test.html。
+- game.js のコメントにある作業用の絶対パス（/Users/…/KiroProjects/）は、取り出した写しの中だけで消す。
+- 出力フォルダの ships/・vendor/・research/ にある、今回の一式に無いファイルは消す（前に組んだ古い形を残さないため）。
+  出力フォルダの直下にあるほかの物（.git、LICENSE など）には触らない。
+"""
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+OUT = Path(sys.argv[1]).expanduser().resolve() if len(sys.argv) > 1 else REPO.parent / "FleetBattle-public"
+REV = sys.argv[2] if len(sys.argv) > 2 else "HEAD"
+
+ROOT_FILES = {"index.html", "game.js", "sound.js"}
+OWNED_DIRS = ("ships", "vendor", "research")
+
+
+def git(*args):
+    return subprocess.run(["git", "-C", str(REPO), *args], check=True, capture_output=True).stdout
+
+
+def wanted(path):
+    if path in ROOT_FILES or path == "research/commanders.js":
+        return True
+    if path.startswith("vendor/"):
+        return True
+    return path.startswith("ships/") and path.endswith(".js")
+
+
+def scrub(path, data):
+    """公開する写しからだけ消す物。今は game.js のコメントにある作業用の絶対パス"""
+    if path != "game.js":
+        return data
+    text = data.decode("utf-8")
+    text = re.sub(r"/Users/[^/\s]+/Documents/KiroProjects/", "", text)
+    return text.encode("utf-8")
+
+
+# 公開先（GitHub のリポジトリ Ino0190/Fleet-Battle の GitHub Pages）
+PAGES_URL = "https://ino0190.github.io/Fleet-Battle/"
+
+README = """# 艦隊戦（試作）
+
+日露戦争の日本海海戦（1905年5月27日）に出た軍艦を3Dで作り、艦隊に針路を指示して戦ったり、艦を近くから眺めたりするブラウザゲームの試作です。
+
+## 動かし方
+
+次のページを開くと、そのまま遊べます。
+
+{pages}
+
+手元で動かすときは、この一式をダウンロードして `index.html` をブラウザで開きます。ビルドやサーバーは要りません。
+
+## 中身
+
+- `index.html`、`game.js`、`sound.js`: ゲーム本体。音は外のファイルを使わず、その場で作っています。
+- `ships/`: 軍艦18種類の形。`<形>.js` が戦闘で使う簡易版、`<形>_detail.js` が近くで眺めるときに重ねる詳細版です。
+- `research/commanders.js`: 艦橋に立つ指揮官の名前。
+- `vendor/three.min.js`: three.js（MIT License。`vendor/three-LICENSE.txt`）。
+- `vendor/plperson.js`: 人の形。
+
+## 形と数値について
+
+軍艦の形は、当時の写真や図面を見ながら自作の3D CAD で作りました。寸法や位置には、写真の目分量で決めた仮の値が多く含まれます。史料として使える正確さはありません。
+
+この一式は commit {rev} から組みました。
+"""
+
+
+def main():
+    rev = git("rev-parse", "--short", REV).decode().strip()
+    files = [p for p in git("ls-tree", "-r", "--name-only", REV).decode().splitlines() if wanted(p)]
+    total = 0
+    for p in files:
+        data = scrub(p, git("show", f"{REV}:{p}"))
+        dst = OUT / p
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(data)
+        total += len(data)
+    (OUT / "README.md").write_text(README.format(rev=rev, pages=PAGES_URL), encoding="utf-8")
+    removed = []
+    keep = set(files)
+    for d in OWNED_DIRS:
+        base = OUT / d
+        if not base.is_dir():
+            continue
+        for f in sorted(base.rglob("*")):
+            if f.is_file() and f.relative_to(OUT).as_posix() not in keep:
+                f.unlink()
+                removed.append(f.relative_to(OUT).as_posix())
+    print(f"out: {OUT}")
+    print(f"commit: {rev}")
+    print(f"files: {len(files)} + README.md, {total / 1e6:.2f} MB")
+    if removed:
+        print("removed stale: " + ", ".join(removed))
+
+
+if __name__ == "__main__":
+    main()
