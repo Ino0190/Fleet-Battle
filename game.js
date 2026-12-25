@@ -140,7 +140,7 @@
   renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;      // 縁をやわらかくする（影 #tune で入・切）
   const scene = new THREE.Scene();
   // ---------- 空と空気 ----------
-  // 平安京（/Users/inouchi/Documents/KiroProjects/heiankyo-next/src/environment/ の sky.js・air.js・light.js、表は core/ledger.js の HOURS）の空の描き方を写した。
+  // 平安京（heiankyo-next/src/environment/ の sky.js・air.js・light.js、表は core/ledger.js の HOURS）の空の描き方を写した。
   // 写した所: 時刻の表 HOURS（天頂の色・霞の色・光の色・光の強さ・遠くの霞）を引いて色を決める考え方、空のドーム（地平の霞から天頂へ 1-exp(-6h) で変わる色・太陽の光輪と円盤・
   // 空の fbm の雲・曇りで青みが抜ける）の GLSL、霞の色を天頂の青みと混ぜて少し暗くする所、日の出・日の入りに合わせて表を引く刻をずらす solar()。
   // 作り直した所: 太陽の向きは、平安京は春分の京都の式（高さ 0.82cosH）だが、ここは対馬沖（北緯34.5°）の5月27日の太陽の高さと向きを球面三角の式で計算する。
