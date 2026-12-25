@@ -5,11 +5,12 @@
 
 - 出力フォルダの既定は、このリポジトリの隣の FleetBattle-public。commit の既定は HEAD。
 - 中身は作業フォルダからではなく、指定した commit から取り出す（作業中の書きかけのファイルを混ぜないため）。
-- 入れる物: ゲームを動かすのに要る物だけ（index.html、game.js、sound.js、vendor/、ships/*.js、research/commanders.js）と、README.md。
-- 入れない物: shots/（確認用の絵）、ships/*.obj と *.cadkit.json、tools/、NOTES.md、ref/（資料の写真。ライセンスを1枚ずつ確かめていない）、
+- 入れる物: ゲームを動かすのに要る物（index.html、game.js、sound.js、vendor/、ships/*.js、research/commanders.js）、
+  作り方を読むための物（tools/ と NOTES.md）、README.md。
+- 入れない物: shots/（確認用の絵）、ships/*.obj と *.cadkit.json、ref/（資料の写真。ライセンスを1枚ずつ確かめていない）、
   research/ の資料（commanders.js 以外）、sound_test.html。
-- game.js のコメントにある作業用の絶対パス（/Users/…/KiroProjects/）は、取り出した写しの中だけで消す。
-- 出力フォルダの ships/・vendor/・research/ にある、今回の一式に無いファイルは消す（前に組んだ古い形を残さないため）。
+- game.js・tools/・NOTES.md にある作業用の絶対パス（/Users/…/KiroProjects/）は、取り出した写しの中だけで消す。
+- 出力フォルダの ships/・vendor/・research/・tools/ にある、今回の一式に無いファイルは消す（前に組んだ古い形を残さないため）。
   出力フォルダの直下にあるほかの物（.git、LICENSE など）には触らない。
 """
 import re
@@ -21,8 +22,8 @@ REPO = Path(__file__).resolve().parent.parent
 OUT = Path(sys.argv[1]).expanduser().resolve() if len(sys.argv) > 1 else REPO.parent / "FleetBattle-public"
 REV = sys.argv[2] if len(sys.argv) > 2 else "HEAD"
 
-ROOT_FILES = {"index.html", "game.js", "sound.js"}
-OWNED_DIRS = ("ships", "vendor", "research")
+ROOT_FILES = {"index.html", "game.js", "sound.js", "NOTES.md"}
+OWNED_DIRS = ("ships", "vendor", "research", "tools")
 
 
 def git(*args):
@@ -32,14 +33,14 @@ def git(*args):
 def wanted(path):
     if path in ROOT_FILES or path == "research/commanders.js":
         return True
-    if path.startswith("vendor/"):
+    if path.startswith("vendor/") or path.startswith("tools/"):
         return True
     return path.startswith("ships/") and path.endswith(".js")
 
 
 def scrub(path, data):
-    """公開する写しからだけ消す物。今は game.js のコメントにある作業用の絶対パス"""
-    if path != "game.js":
+    """公開する写しからだけ消す物。今は game.js・tools/・NOTES.md にある作業用の絶対パス"""
+    if not (path in ("game.js", "NOTES.md") or path.startswith("tools/")):
         return data
     text = data.decode("utf-8")
     text = re.sub(r"/Users/[^/\s]+/Documents/KiroProjects/", "", text)
@@ -68,6 +69,14 @@ README = """# 艦隊戦（試作）
 - `research/commanders.js`: 艦橋に立つ指揮官の名前。
 - `vendor/three.min.js`: three.js（MIT License。`vendor/three-LICENSE.txt`）。
 - `vendor/plperson.js`: 人の形。
+
+## 作り方を読むための物
+
+- `tools/shipyard.py`: 軍艦の形を作って `ships/` へ書き出す道具。`tools/ship_defs.py` が、艦ごとの寸法と位置の表です。
+- `tools/check_*.py`、`tools/shots_*.py` など: 動きの検査と、確認用の絵を撮る道具。
+- `NOTES.md`: 何をどの資料から読んで決めたか、どれが仮の値か、直した経緯の記録。
+
+`tools/shipyard.py` は、この一式に入っていない自作の3D CAD（CadKit）とその接続部（kits-mcp）を呼び出します。そのため、この一式だけでは形を作り直せません。資料の写真や図も入れていません。
 
 ## 形と数値について
 
