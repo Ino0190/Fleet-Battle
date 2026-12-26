@@ -17,7 +17,7 @@
   const Q = new URLSearchParams(location.search);
   // スマホの配置（index.html の @media と同じ条件）。配置・カメラの引き方・描く細かさを変える
   const PHONE = window.matchMedia('(max-width:900px),(max-height:520px)'), phone = () => PHONE.matches;
-  const CFG = { timeScale: +Q.get('time') || 20, shipScale: +Q.get('scale') || 3, shellCap: 1, n: +Q.get('n') || 1, arcs: 'lead', turn: 'column', fire: 'salvo', ru: 'voyage', peace: false, view: null };      // ru: ロシア艦隊の状態（voyage=長旅のあと / fresh=万全）   // arcs: 射界の図を出す艦（lead=両軍の先頭艦 / all=全艦 / none=出さない）
+  const CFG = { timeScale: +Q.get('time') || 20, shipScale: +Q.get('scale') || 3, shellCap: 1, n: +Q.get('n') || 5, arcs: 'lead', turn: 'column', fire: 'salvo', ru: 'fresh', peace: false, view: null };      // ru: ロシア艦隊の状態（voyage=長旅のあと / fresh=万全）   // arcs: 射界の図を出す艦（lead=両軍の先頭艦 / all=全艦 / none=出さない）
 
   // ---------- 艦隊と砲の設定 ----------
   // 艦ごとの形と砲の配置は ships/<名前>.js（tools/shipyard.py が CadKit で作って書き出したもの）。色は国ごと。
@@ -234,6 +234,8 @@
     jp: { skill: 1.0, fatigue: 0.0, hull: 1.0 },
     ru: { voyage: { skill: 0.6, fatigue: 0.6, hull: 0.88 }, fresh: { skill: 1.0, fatigue: 0.0, hull: 1.0 } },
   };
+  // 「万全」のロシアの強さ（隻数ごと）。耐久と、与える損害の両方に掛ける。横腹を向けて撃つコツを知っていても、ときどき負けるように決めた難しさの調整値で、史実の差ではない
+  const FRESH_MIGHT = { 1: 1, 5: 1.3, 12: 1.5 };
   const condOf = c => ({
     hit: (0.7 + 0.3 * c.skill) * (1 - 0.15 * c.fatigue),       // 命中率に掛ける
     spot: 0.5 + 0.5 * c.skill,                                 // 照準の上がり方に掛ける
@@ -812,7 +814,7 @@
   }
 
   function makeShip(navyId, key, idx, x, z, th, fleet) {
-    const navy = NAVIES[navyId], [name, modelId, kn] = SHIP[key], model = window.SHIP_MODELS[modelId], geos = shipGeos(navyId, modelId), stats = SHIP_STATS[key] || SHIP_STATS_DEFAULT;
+    const navy = NAVIES[navyId], [name, modelId, kn] = SHIP[key], model = window.SHIP_MODELS[modelId], geos = shipGeos(navyId, modelId), stats = SHIP_STATS[key] || SHIP_STATS_DEFAULT, maxHp = stats.maxHp * (fleet.might || 1);
     const group = new THREE.Group(), tilt = new THREE.Group(), root = new THREE.Group();
     group.add(tilt); tilt.add(root);
     root.add(new THREE.Mesh(geos.static, shipMat));
@@ -871,7 +873,7 @@
     scene.add(group, wake, shadowBlob);
     const s = {
       navy: navyId, fleet, idx, name, model, x, z, th, v: 0, vmaxBase: kn * KN * fleet.k.speed,
-      hp: stats.maxHp, maxHp: stats.maxHp, armor: stats.armor, alive: true, sink: 0, turning: false, fire: 0, target: null, bearMain: 0, bearSec: 0,
+      hp: maxHp, maxHp, armor: stats.armor, alive: true, sink: 0, turning: false, fire: 0, target: null, bearMain: 0, bearSec: 0,
       turrets, guns, beta: 0,
       sol: 0, aimAt: null, lastSpot: 0,                                                  // 照準の合い具合と、いま狙っている敵
       out: false, outT: 0, outSide: 1, outTh: 0, slowT: 0, jam: null, jamClock: 0,     // 列を離れているか・舵が壊れているか
@@ -911,9 +913,9 @@
     const enc = { jp: tsStart('jp'), ru: tsStart('ru') };
     divs = []; byNavy = { jp: [], ru: [] };
     for (const d of SETUPS[n]) {
-      const jp = d.navy === 'jp', crew = jp ? CREWS.jp : CREWS.ru[CFG.ru];
-      const f = { id: d.navy + (divs.filter(q => q.navy === d.navy).length + 1), navy: d.navy, name: d.name, crew, k: condOf(crew), ships: [], line: [], flag: null, cmdGap: 0,
-        fireMode: jp ? CFG.fire : CFG.ru === 'fresh' && n !== 'tsushima' ? 'salvo' : 'free', mode: 'column', orderTh: fv ? 0 : enc[d.navy].th, orderV: (fv ? VIEW_FLEET.kn : NAVIES[d.navy].battleKn) * KN, think: 0,
+      const jp = d.navy === 'jp', ruSt = fv || n === 'tsushima' ? 'voyage' : CFG.ru, crew = jp ? CREWS.jp : CREWS.ru[ruSt];      // 再現モードと眺めるモードは、選んだ状態によらず「長旅のあと」
+      const f = { id: d.navy + (divs.filter(q => q.navy === d.navy).length + 1), navy: d.navy, name: d.name, crew, k: condOf(crew), might: !jp && ruSt === 'fresh' ? FRESH_MIGHT[n] || 1 : 1, ships: [], line: [], flag: null, cmdGap: 0,
+        fireMode: jp ? CFG.fire : ruSt === 'fresh' ? 'salvo' : 'free', mode: 'column', orderTh: fv ? 0 : enc[d.navy].th, orderV: (fv ? VIEW_FLEET.kn : NAVIES[d.navy].battleKn) * KN, think: 0,
         ai: fv ? false : !jp || !!last.jp, ahead: d.column ? last[d.navy] : null };
       if (last[d.navy]) count[d.navy]++;                     // 隊と隊のあいだは、1隻ぶん空ける
       d.ships.forEach((key, i) => {
@@ -1140,7 +1142,7 @@
         for (let j = 0; j < 7; j++) emit(e.x, e.y, e.z, rand(-16, 16) * S, rand(10, 26) * S, rand(-16, 16) * S, rand(0.5, 0.95), 16 * k * S, 30 * k * S, 1, 0.16, 0.08, 0.95, 34 * S);
         for (let j = 0; j < 3; j++) { const [lt, vk] = smokeTs(rand(1.5, 3)); emit(e.x, e.y, e.z, rand(-8, 8) * S * vk, rand(6, 16) * S * vk, rand(-8, 8) * S * vk, lt, 16 * k * S, 60 * k * S, 0.16, 0.15, 0.15, 0.7); }
         if (sh.target.fleet === fleets.jp) { const c = Math.cos(RAKE.end), d = (sh.g.dmg[0] + sh.g.dmg[1]) / 2 * sh.pow / Math.max(0.1, sh.target.armor); taken[sh.toward > c ? 'bow' : sh.toward < -c ? 'stern' : 'side'] += d; }
-        applyHit(sh.target, sh.g, sh.pow);
+        applyHit(sh.target, sh.g, sh.pow, sh.from.fleet.might);
         sfx('hit', e.x, e.z, 0.1 + 0.9 * k, k * 30);
       } else {                         // 外れ: 水柱
         sfx('splash', e.x, e.z, 0.2 + 0.8 * k, k * 30);
@@ -1159,10 +1161,10 @@
     else if (s.lastSpot !== sh.salvo) { s.lastSpot = sh.salvo; s.sol = Math.min(1, s.sol + k * (sh.g === GUN.main ? SPOT.salvoMain : SPOT.salvoSec) / Math.sqrt(n)); }
   }
   const hpPct = s => s.hp / s.maxHp * 100, hpFloor = s => s.maxHp * TS_HP_FLOOR / 100;
-  function applyHit(t, g, pow = 1) {
+  function applyHit(t, g, pow = 1, might = 1) {
     if (t.hp <= 0) return;
     const main = g === GUN.main;
-    t.hp -= rand(g.dmg[0], g.dmg[1]) * pow / Math.max(0.1, t.armor);
+    t.hp -= rand(g.dmg[0], g.dmg[1]) * pow * might / Math.max(0.1, t.armor);
     if (Math.random() < (main ? 0.35 : 0.06)) t.fire = Math.min(240, t.fire + 120);       // 火災（ゲームの秒）
     if (Math.random() < (main ? 0.12 : 0.01)) { const c = t.turrets.filter(u => u.alive); if (c.length) c[(Math.random() * c.length) | 0].alive = false; }
     if (Math.random() < (main ? 0.4 : 0.15)) { const c = t.guns.filter(u => u.alive); if (c.length) c[(Math.random() * c.length) | 0].alive = false; }
@@ -2130,7 +2132,7 @@
     else if (shadowOn) { setShadowOn(false); for (const b of $('shadowSeg').children) b.classList.toggle('on', b.dataset.v === 'off'); }
   }
 
-  let pickN = 1;
+  let pickN = 5;
   $('sizeSeg').addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
     pickN = +b.dataset.n;
