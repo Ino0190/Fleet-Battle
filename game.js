@@ -55,12 +55,15 @@
   const TS_T0 = 13 * 3600 + 39 * 60, hm = (h, m) => h * 3600 + m * 60 - TS_T0;
   const TS_SCRIPT = {
     jp: [{ t: 0, c: 326.25, kn: 15 }, { t: hm(13, 55), c: 270, kn: 15 }, { t: hm(14, 2), c: 213.75, kn: 15 }, { t: hm(14, 5), c: 67.5, kn: 15 }, { t: hm(14, 35), c: 90, kn: 15 }, { t: hm(14, 43), c: 112.5, kn: 15 }],
-    ru: [{ t: 0, c: 33.75, kn: 11 }, { t: hm(13, 55), c: 33.75, kn: 11 }, { t: hm(14, 11), c: 45, kn: 11 /* ★右へ11.25°（角度は資料に無い。距離に合う針路は無い。NOTES.md） */ }, { t: hm(14, 37), c: 90, kn: 11 /* ★東。三笠の 14:35 の東への転針に2分遅れて応じたとする仮（英語版 14:25 の行「Russian Left column turns NE and to ESE in response」は時刻が1点だけ） */ }, { t: hm(14, 45), c: 112.5, kn: 11 /* 東南東は資料（英語版の同じ行、日本語版 14:50 アレクサンドル3世が東南東を保持）。★時刻は、三笠の 14:43 の東南東への転針に2分遅れて応じたとする仮 */ }, { t: hm(14, 55), c: 0, kn: 11 /* 北は資料（日本語版 14:55 ボロジノが左へ大きく回頭して北へ。英語版は 14:50 にアレクサンドル3世が北へ）。★時刻は日本語版の 14:55 */ }],
+    ru: [{ t: 0, c: 33.75, kn: 11 }, { t: hm(13, 55), c: 33.75, kn: 11 }, { t: hm(14, 11), c: 45, kn: 11 /* ★右へ11.25°（角度は資料に無い。距離に合う針路は無い。NOTES.md） */ }, { t: hm(14, 37), c: 90, kn: 11 /* ★東。三笠の 14:35 の東への転針に2分遅れて応じたとする仮（英語版 14:25 の行「Russian Left column turns NE and to ESE in response」は時刻が1点だけ） */ }, { t: hm(14, 45), c: 112.5, kn: 11 /* 東南東は資料（英語版の同じ行、日本語版 14:50 アレクサンドル3世が東南東を保持）。★時刻は、三笠の 14:43 の東南東への転針に2分遅れて応じたとする仮 */ }, { t: hm(14, 55), c: 0, kn: 11 /* 北は資料（日本語版 14:55 ボロジノが左へ大きく回頭して北へ。英語版は 14:50 にアレクサンドル3世が北へ）。★時刻は日本語版の 14:55 */ },
+      // 日本語版「右へ回頭して一時的に東進し…右へ回頭を続け一周回しながら乱れた艦列をまとめ」。★時刻と角度は仮
+      { t: hm(15, 10), c: 90, kn: 11 }, { t: hm(15, 18), c: 135, kn: 11 }, { t: hm(15, 24), c: 200, kn: 11 }, { t: hm(15, 30), c: 290, kn: 11 }],
   };
   // 砲撃を始める時刻（13:39 からの秒）。資料: ロシア 14:08、日本 14:10。それまで再現モードでは撃たせない
   // 再現モードでは、資料に沈没や離脱の時刻が無い艦は、耐久がこの値より下がらず（★仮）、被害で遅れて列を離れることもない。耐久の棒・火災・煙はそのまま出る
   const TS_HP_FLOOR = 10;
-  const TS_END = hm(15, 20);      // 針路表の最後（15:16 の西北西）のあと、この時刻で時間を止めて、結果の欄で始めの画面へ戻れるようにする（★仮）
+  const hm28 = (h, m) => hm(h + 24, m);      // 5月28日の時刻（clock は 27日 13:39 からの秒を続けて数える）
+  const TS_END = hm28(18, 10);      // 海戦の終わり: ウシャーコフの沈没（日本語版 28日 18:10）。この時刻で時間を止めて、結果の欄を出す
   // 隊ごとの出来事（13:39 からの秒）。navy・div は隊の番号（日本の 0=第一戦隊・1=第二戦隊）。c は針路（北から時計回り）、tg=true は一斉回頭、detach=true は前の隊の列から切り離して自分で動く
   //   日本語版: 14:56 第二戦隊は第一戦隊の後尾を通って東南東へ直進。14:58 第一戦隊が左八点一斉回頭、15:05 もう一度（針路 292.5°、日進が先頭の逆順）。15:10 第二戦隊が砲撃を止めて左十六点逐次回頭、15:16 に西北西（292.5°）
   const TS_EVENTS = [
@@ -69,9 +72,80 @@
     { t: hm(15, 5), navy: 'jp', div: 0, c: 292.5, tg: true },
     { t: hm(15, 10), navy: 'jp', div: 1, c: 292.5 },
   ];
-  const TS_FIRE = {
-    jp: hm(14, 10), ru: hm(14, 8),
+  // 砲を撃つ時間帯（13:39 からの秒の [始め, 終わり]）。これ以外の時間は撃たせない。始め 14:08・14:10 は資料。
+  //   15:35（第二戦隊が砲撃を中止 15:34）〜16:01（第一戦隊が再開）、16:43（両軍が見失う）〜17:57（再開）、19:10（三笠が砲撃中止）・19:20（砲戦終了）は日本語版。
+  //   28日は 10:30〜10:53（ネボガトフ隊。ロシア側は撃ち返さない）と、17:30〜18:10（ウシャーコフ）
+  const TS_WINDOWS = {
+    jp: [[hm(14, 10), hm(15, 35)], [hm(16, 1), hm(16, 43)], [hm(17, 57), hm(19, 10)], [hm28(10, 30), hm28(10, 53)], [hm28(17, 30), TS_END]],
+    ru: [[hm(14, 8), hm(15, 35)], [hm(16, 1), hm(16, 43)], [hm(17, 57), hm(19, 20)], [hm28(17, 30), TS_END]],
   };
+  const tsCanFire = s => s.st !== '降伏' && s.st !== '拿捕' && TS_WINDOWS[s.navy].some(w => clock >= w[0] && clock < w[1]);
+  // 画面の1行で使う短い艦名
+  const TS_SHORT = { suvorov: 'スヴォーロフ', aleksandr: 'アレクサンドル3世', sissoi: 'シソイ・ヴェリーキー', nakhimov: 'ナヒーモフ', nikolai: 'ニコライ1世', apraksin: 'アプラクシン', senyavin: 'セニャーヴィン', ushakov: 'ウシャーコフ' };
+  // 主力艦に起きたこと（時刻の順）。st: 落伍・航行不能・沈没・降伏・拿捕（null は列へ復帰）。say は画面の1行で、状態の名前と違う言い方にするとき。出どころは research/tsushima_timeline.md
+  const TS_FATE = [
+    { t: hm(14, 27), k: ['asama'], st: '落伍' },
+    { t: hm(14, 50), k: ['suvorov', 'oslyabya'], st: '落伍' },
+    { t: hm(15, 10), k: ['oslyabya'], st: '沈没' },
+    { t: hm(15, 15), k: ['asama'], st: null, say: '列へ復帰' },
+    { t: hm(16, 1), say: '第一戦隊が砲撃を再開' },
+    { t: hm(17, 30), k: ['suvorov'], st: '航行不能' },
+    { t: hm(17, 57), say: '第一戦隊がロシア主力を発見し砲撃を再開' },
+    { t: hm(19, 0), k: ['aleksandr'], st: '沈没' },
+    { t: hm(19, 0), k: ['ushakov', 'sissoi', 'navarin', 'nakhimov'], st: '落伍' },
+    { t: hm(19, 20), k: ['suvorov', 'borodino'], st: '沈没' },
+    { t: hm(19, 20), say: '昼の砲戦が終わる' },
+    { t: hm(21, 0), k: ['navarin'], st: '航行不能' },
+    { t: hm(21, 5), k: ['navarin'], st: '沈没' },
+    { t: hm(21, 30), k: ['nakhimov'], say: '被雷' },
+    { t: hm28(2, 30), k: ['sissoi'], say: '被雷' },
+    { t: hm28(7, 20), k: ['sissoi'], st: '降伏' },
+    { t: hm28(10, 0), k: ['nakhimov'], st: '沈没' },
+    { t: hm28(10, 5), k: ['sissoi'], st: '沈没' },
+    { t: hm28(10, 30), say: '第一・第二戦隊がネボガトフ隊を砲撃' },
+    { t: hm28(10, 34), k: ['nikolai', 'oryol', 'apraksin', 'senyavin'], st: '降伏' },
+    { t: hm28(10, 53), k: ['nikolai', 'oryol', 'apraksin', 'senyavin'], st: '拿捕' },
+    { t: hm28(17, 30), say: '磐手・八雲がウシャーコフを砲撃' },
+    { t: TS_END, k: ['ushakov'], st: '沈没' },
+  ];
+  // 時刻を飛ばしてつなぐ場面（★位置・針路・速力はすべて仮。資料は「どちらがどちらに見えたか」と距離の一部だけ）。
+  //   end: この時刻を過ぎ、場面に入ってから real 秒（実時間）がたち、沈む艦が沈みきったら、次の場面の at へ飛ぶ
+  //   g: 艦の組。ref からの方位 b（°）と距離 d（m）に置く。c は針路（°）、kn は速力。line は1本の列（先頭から順）、無ければ1隻ずつ別に動く。turns は [時刻, 針路, 一斉回頭か]
+  //   書いていない艦は、遠く（日本は北へ、ロシアは西へ60km）に置く。cam: 画面に入れる艦（無ければ g の艦すべて）
+  const TS_J1 = ['mikasa', 'shikishima', 'fuji', 'asahi', 'kasuga', 'nisshin'], TS_J2 = ['izumo', 'azuma', 'tokiwa', 'yakumo', 'asama', 'iwate'];
+  const TS_RU = ['borodino', 'oryol', 'nikolai', 'apraksin', 'senyavin', 'ushakov', 'aleksandr', 'navarin', 'sissoi', 'nakhimov'];      // 夕方の列: ボロジノが先頭、オリョールが続き、アレクサンドル3世などは後ろ（日本語版 17:57）
+  const TS_SCENES = [
+    { end: hm(15, 35), real: 0 },      // 13:39 からの通し（旗艦の針路表 TS_SCRIPT）
+    { at: hm(15, 55), end: hm(16, 52), real: 0, g: [
+      { line: TS_J1, b: 0, d: 0, c: 45, kn: 13, turns: [[hm(16, 15), 67.5], [hm(16, 24), 90], [hm(16, 35), 0, true], [hm(16, 43), 90, true], [hm(16, 51), 180]] },
+      { line: TS_J2, b: 45, d: 3000, c: 45, kn: 14, turns: [[hm(16, 16), 67.5], [hm(16, 26), 90], [hm(16, 47), 135]] },      // 第二戦隊が先行（日本語版）
+      { line: TS_RU, b: 101.25, d: 7000, c: 0, kn: 11, turns: [[hm(15, 58), 45], [hm(16, 18), 72], [hm(16, 27), 95], [hm(16, 36), 140], [hm(16, 45), 30]] },      // 15:55 東微南 約7,000m（日本語版）
+      { ships: ['suvorov'], b: 85, d: 6000, c: 45, kn: 9, turns: [[hm(16, 20), 80], [hm(16, 40), 135]] },      // 主力の前を単独で進む（日本語版）
+    ] },
+    { at: hm(17, 55), end: hm(19, 26), real: 0, cam: [...TS_J1, ...TS_RU], g: [
+      { line: TS_J1, b: 0, d: 0, c: 340, kn: 12, turns: [[hm(18, 18), 318], [hm(19, 10), 20]] },
+      { line: TS_J2, b: 160, d: 16000, c: 340, kn: 15 },
+      { line: TS_RU, b: 252, d: 6300, c: 340, kn: 11, turns: [[hm(18, 14), 315]] },
+      { ships: ['suvorov'], b: 215, d: 9000, c: 45, kn: 0 },      // 漂う
+    ] },
+    { at: hm(21, 0), end: hm(21, 6), real: 8, cam: ['navarin', 'sissoi', 'nakhimov', 'ushakov'], g: [
+      { ships: ['navarin'], b: 0, d: 0, c: 20, kn: 0 }, { ships: ['nakhimov'], b: 60, d: 1400, c: 20, kn: 8 }, { ships: ['sissoi'], b: 280, d: 1300, c: 20, kn: 9 }, { ships: ['ushakov'], b: 190, d: 1500, c: 20, kn: 6 },
+      { line: ['nikolai', 'oryol', 'apraksin', 'senyavin'], b: 20, d: 30000, c: 20, kn: 11 },
+    ] },
+    { at: hm(21, 30), end: hm(21, 31), real: 7, g: [{ ships: ['nakhimov'], b: 0, d: 0, c: 250, kn: 6 }] },
+    { at: hm28(2, 30), end: hm28(2, 31), real: 7, g: [{ ships: ['sissoi'], b: 0, d: 0, c: 200, kn: 6 }] },
+    { at: hm28(7, 20), end: hm28(7, 21), real: 7, g: [{ ships: ['sissoi'], b: 0, d: 0, c: 200, kn: 0 }] },
+    { at: hm28(10, 0), end: hm28(10, 6), real: 10, g: [{ ships: ['nakhimov'], b: 0, d: 0, c: 200, kn: 0 }, { ships: ['sissoi'], b: 70, d: 900, c: 200, kn: 0 }] },
+    { at: hm28(10, 28), end: hm28(10, 56), real: 0, cam: [...TS_J1, ...TS_J2, 'nikolai', 'oryol', 'apraksin', 'senyavin'], g: [
+      { line: ['nikolai', 'oryol', 'apraksin', 'senyavin'], b: 0, d: 0, c: 30, kn: 9 },      // 北東へ進むところを囲む（英語版）
+      { line: TS_J1, b: 315, d: 6500, c: 30, kn: 9 },      // 距離は資料では 8,000〜9,000m。ゲームの主砲の射程（約7,300m）に合わせて近くした★
+      { line: TS_J2, b: 115, d: 6500, c: 30, kn: 9 },
+    ] },
+    { at: hm28(17, 50), end: TS_END, real: 0, cam: ['ushakov', 'iwate', 'yakumo'], g: [
+      { line: ['ushakov'], b: 0, d: 0, c: 20, kn: 9 },
+      { line: ['iwate', 'yakumo'], b: 165, d: 6000, c: 355, kn: 15 },      // 磐手と八雲が追う（日本語版）
+    ] },
+  ];
   // 13:55 の位置: 三笠を原点に置く。スヴォーロフは、資料の 14:05「敵は南微東（168.75°）、距離8,000m」から、針路表どおりに 13:55 まで戻した位置に置く（13:55 の距離は約12,600m になる。資料は約13,000m）。
   // 13:39 の位置は、そこから13:55までの針路・速力で戻した（日本15ノット・ロシア11ノットとする★）。回頭にかかる時間は入れていない
   const tsLeg = (navy, t0, t1) => {      // 針路表どおりに t0〜t1 を進んだときの移動（x=東、z=南）
@@ -92,16 +166,26 @@
   const NAVIES = {
     jp: {
       battleKn: 15,     // 第一戦隊はふだん15ノットで動いた（英語版 Wikipedia「Battle of Tsushima」）
-      // 戦時の日本の艦は全体が灰色で、煙突の上20%が黒（War Times Journal の塗装の手引き）。甲板・船底・短艇の色は資料なし
-      colors: { hull: 0x7b7f82, bottom: 0x7a2f28, deck: 0x7d705c, sup: 0x7f8386, barb: 0x7b7f82, fun: 0x7f8386, cap: 0x1b1b1d, mast: 0x74787b, gun: 0x55595c, boat: 0xe8e4d8, turret: 0x74787b, crest: 0xd9a520,
-        rail: 0x8a8e91, glass: 0x1a2228, vent: 0x7f8386, light: 0xdad8cf, anchor: 0x1c1c1e, rope: 0x2b2d2f },      // 下の行は、詳細版の細部の色
+      // 戦時の日本の艦は、水線より上の全部（船体・煙突・マスト）が濃い鼠色の一色で、煙突に黒帯は無い。
+      //   出どころ: 明治37年1月9日の通達「連合艦隊の諸艦は水線以上の全面を濃い鼠色とする」（https://www.ne.jp/asahi/kamikoro/top/irogoto-umi.html。もとはモデルアート社「軍艦の塗装」）。
+      //   指示書（艦の形と色の修正指示.md）は、アジア歴史資料センター C09050281400「濃鼠色（黒一・白三の比量配合）」を挙げている（この資料そのものは開いて確かめていない）。
+      //   1904〜05年の三笠・敷島・春日・常磐・八雲の写真でも、船体・煙突・マストが一色で、煙突に黒帯が無い。
+      //   通達に色の番号は無いので、下の値は写真からの目安（仮）。cap（煙突の上の帯）は、はじめ fun と同じ色にして黒帯を消してあった。boat は短艇のほかに巻いた釣床にも使っている（確かさ: 中）。
+      //   bottom（水線の赤い帯）・deck・crest は変えていない（白黒写真では赤と濃い灰色を見分けられない）
+      //   追加の直し9（井内さん「日本艦は煙突の最上部が少しだけ黒くなってある」）: 1905年の三笠（ref/photos/mikasa_1905.jpg）と春日（kasuga_1905.jpg）の写真で、煙突の先のすぐ下に外へ出た縁の輪があり、
+      //   その上の約0.5mだけが暗い。形のほうで cap をその細い帯だけにして（ship_defs.py の "funnel_cap_h"）、色を黒に近くした。太い黒帯は今も無い。色の値は仮
+      colors: { hull: 0x53575a, bottom: 0x7a2f28, deck: 0x7d705c, sup: 0x575b5e, barb: 0x53575a, fun: 0x575b5e, cap: 0x1d1e20, mast: 0x505457, gun: 0x3c4043, boat: 0x6a6e71, turret: 0x505457, crest: 0xd9a520, hole: 0x050506,
+        rail: 0x666a6d, glass: 0x1a2228, vent: 0x575b5e, light: 0xdad8cf, anchor: 0x1c1c1e, rope: 0x2b2d2f, canvas: 0x6e7275 },      // canvas: 艦橋の手すりに張った布の囲いと日よけ（sup より少し明るい灰色。仮）      // 下の行は、詳細版の細部の色
     },
     ru: {
       battleKn: 11,     // 並んで撃ち合ったとき、ロシア艦隊は11ノットだった（同じ記事）
-      // 対馬へ向かったバルト海の艦は、黒い船体に黄土色の煙突で、煙突の上25%が黒（同じ手引き）。上部構造の色は書かれていないので、船体と同じ黒にした
+      // 対馬へ向かったバルト海の艦は、黒い船体に黄色い煙突（上が黒）、マストと帆桁は灰色。
+      //   出どころ: 第3戦隊（ネボガトフ隊）の参加者の報告「合流してみると、煙突は黄色で先が黒、マストと帆桁（рангоут）は灰色（шаровый）に塗ってあり、こちらもすぐに同じ塗りに直した」
+      //   （「Действия флота. Документы. Отдел IV. 2-я Тихоокеанская эскадра. Книга третья」の書き起こし、https://tsushima.su/forums/viewtopic.php?pid=287634）。
+      //   黄色と灰色の色の値は資料に無いので、仮。上部構造の色は書かれていないので、船体と同じ黒にした
       // 黒は、真っ黒にすると舷側の凹みや砲門が全部つぶれて見えなくなるので、日なたの黒い塗装に見える濃い灰色にしてある（見やすさのための調整）
-      colors: { hull: 0x2d2f32, bottom: 0x6e2a24, deck: 0x76694f, sup: 0x34363a, barb: 0x2d2f32, fun: 0xc79a3c, cap: 0x121213, mast: 0x2a2826, gun: 0x1c1c1e, boat: 0xe8e4d8, turret: 0x34363a,
-        rail: 0x4a4c4f, glass: 0x060708, vent: 0x34363a, light: 0xdad8cf, anchor: 0x0a0a0b, rope: 0x101012 },
+      colors: { hull: 0x2d2f32, bottom: 0x6e2a24, deck: 0x76694f, sup: 0x34363a, barb: 0x2d2f32, fun: 0xe0be6c, cap: 0x121213, mast: 0x868b8d, gun: 0x1c1c1e, boat: 0xe8e4d8, turret: 0x34363a, hole: 0x050506,
+        rail: 0x4a4c4f, glass: 0x060708, vent: 0x34363a, light: 0xdad8cf, anchor: 0x0a0a0b, rope: 0x101012, canvas: 0x34363a },      // canvas: 艦橋の布の囲い（sup と同じ黒。1905年のシソイの写真に白い帯は見えない）
     },
   };
   // p0・r0 は命中率 p = p0·exp(-距離/r0) の係数で、dmg は与える損害。どちらもゲームの調整値で、史実の数字ではない。
@@ -732,7 +816,36 @@
       const bar = new THREE.Mesh(geos[w.part + 'b'], shipMat); mesh.add(bar);
       return { mesh, pivot: mesh, bar };
     };
-    const guns = model.weapons.guns.map(w => ({ x: w.x, z: w.z, y: w.y, side: w.side, a0: w.arc[0] * DEG, a1: w.arc[1] * DEG, aim: w.side * Math.PI / 2, load: w.reload, range: rangeOf(w), reload: rand(1, w.reload), alive: true, ...gunMount(w), el: 0, maxEl: ELEV.sec, elRate: ELEV_RATE.sec, recT: 9, recAmp: RECOIL.gun }));
+    // stow: 撃たないときの向き。真横ではなく、艦の前半分の砲は射界の艦首側の端、後ろ半分の砲は艦尾側の端へ向けておく（井内さん「通常時、舷側の副砲は前方か後方に向けておきたいね」）
+    // 2026-12-26 井内さん「砲塔の旋回できるところまでで止めないとおかしいよ」: 射界の端そのままではなく、砲身が船体・砲郭の壁・上部構造に当たらない向きまでで止める。
+    // 射界の端から真横へ5°ずつ戻し、砲身（付け根から 2.2〜5.4m の所。付け根のまわりは砲郭の丸い壁の中）が、動かない部品のどの面も通らない最初の向きを使う。形ごとに1回だけ計算する
+    const gunStow = w => {
+      const memo = model._stow || (model._stow = {}); if (w.part in memo) return memo[w.part];
+      const P = model.parts.static.pos, near = [];
+      for (let t = 0; t < P.length; t += 9) {
+        const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+        for (let k = 0; k < 9; k++) { lo[k % 3] = Math.min(lo[k % 3], P[t + k]); hi[k % 3] = Math.max(hi[k % 3], P[t + k]); }
+        if (hi[0] > w.x - 5.6 && lo[0] < w.x + 5.6 && hi[2] > w.z - 5.6 && lo[2] < w.z + 5.6 && hi[1] > w.y - 0.25 && lo[1] < w.y + 0.25) near.push(t);
+      }
+      const hits = (ox, oy, oz, dx, dz) => {      // 線分（o から d だけ進む）が、近くの三角形のどれかを通るか
+        for (const t of near) {
+          const ax = P[t], ay = P[t + 1], az = P[t + 2], e1x = P[t + 3] - ax, e1y = P[t + 4] - ay, e1z = P[t + 5] - az, e2x = P[t + 6] - ax, e2y = P[t + 7] - ay, e2z = P[t + 8] - az;
+          const px = -dz * e2y, py = dz * e2x - dx * e2z, pz = dx * e2y, det = e1x * px + e1y * py + e1z * pz;
+          if (Math.abs(det) < 1e-9) continue;
+          const tx = ox - ax, ty = oy - ay, tz = oz - az, u = (tx * px + ty * py + tz * pz) / det; if (u < 0 || u > 1) continue;
+          const qx = ty * e1z - tz * e1y, qy = tz * e1x - tx * e1z, qz = tx * e1y - ty * e1x, v = (dx * qx + dz * qz) / det; if (v < 0 || u + v > 1) continue;
+          const k = (e2x * qx + e2y * qy + e2z * qz) / det; if (k >= 0 && k <= 1) return true;
+        }
+        return false;
+      };
+      const fwd = w.x >= 0; let best = w.side * Math.PI / 2;
+      for (let d = fwd ? w.arc[0] : w.arc[1]; fwd ? d < 90 : d > 90; d += fwd ? 5 : -5) {
+        const a = w.side * d * DEG, cx = Math.cos(a), cz = Math.sin(a);
+        if (![-0.2, 0, 0.2].some(dy => hits(w.x + cx * 2.2, w.y + dy, w.z + cz * 2.2, cx * 3.2, cz * 3.2))) { best = a; break; }
+      }
+      return memo[w.part] = best;
+    };
+    const guns = model.weapons.guns.map(w => ({ x: w.x, z: w.z, y: w.y, side: w.side, a0: w.arc[0] * DEG, a1: w.arc[1] * DEG, stow: gunStow(w), aim: gunStow(w), load: w.reload, range: rangeOf(w), reload: rand(1, w.reload), alive: true, ...gunMount(w), el: 0, maxEl: ELEV.sec, elRate: ELEV_RATE.sec, recT: 9, recAmp: RECOIL.gun }));
     const wake = makeFoam();
     const shadowBlob = new THREE.Mesh(blobGeo, blobMatSoft);
     shadowBlob.renderOrder = 1; shadowBlob.frustumCulled = false; shadowBlob.visible = false;
@@ -771,29 +884,38 @@
     // 隊: line=列に並んでいる艦（先頭から順） flag=旗艦 cmdGap=指揮が途切れている残り時間 mode=column(単縦陣で前の艦に続く)/together(一斉回頭のあと、各艦が同じ針路を取る)
     //     ai=自分の判断で動く隊 ahead=1本の列で後ろに続く相手の隊（ロシアの第二・第三戦艦隊）。ロシア側の撃ち方は資料がなく、各砲ごととした
     const sp = spacing(), count = { jp: 0, ru: 0 }, last = { jp: null, ru: null }, fv = n === 'fleetview';
+    // 始めの配置（井内さん「戦闘開始時は実際の遭遇時の配置に」）: 日本海海戦の 14:05、三笠が敵の前で左へ回頭を始める直前。資料（research/tsushima_timeline.json）の
+    // 14:05「敵は南微東（168.75°）、距離8,000m」と、針路表（TS_SCRIPT）の 14:02〜14:05 の針路（三笠 213.75°、スヴォーロフ 33.75°）を使う。三笠を原点に置き、どちらの列も旗艦の後ろへまっすぐ並べる
+    // （実際のロシアの列は、2列から1列へ並び直す途中で乱れていた。それは入れていない）。速力は今までと同じ（NAVIES の battleKn）
+    // 2026-12-26 井内さん「海戦を遊ぶとき、その日本海海戦の再現の最初の部分の配置から始めてください。今は向かい合って始まるけど、史実はそうではないですよね」:
+    // 再現モードの始め（13:39。三笠は北西微北 326.25°、スヴォーロフは北東微北 33.75°、距離 約15,300m。tsStart）と同じ位置と針路から始める。速力は今までと同じ（NAVIES の battleKn）
+    const enc = { jp: tsStart('jp'), ru: tsStart('ru') };
     divs = []; byNavy = { jp: [], ru: [] };
     for (const d of SETUPS[n]) {
       const jp = d.navy === 'jp', crew = jp ? CREWS.jp : CREWS.ru[CFG.ru];
       const f = { id: d.navy + (divs.filter(q => q.navy === d.navy).length + 1), navy: d.navy, name: d.name, crew, k: condOf(crew), ships: [], line: [], flag: null, cmdGap: 0,
-        fireMode: jp ? CFG.fire : 'free', mode: 'column', orderTh: jp || fv ? 0 : Math.PI, orderV: (fv ? VIEW_FLEET.kn : NAVIES[d.navy].battleKn) * KN, think: 0,
+        fireMode: jp ? CFG.fire : 'free', mode: 'column', orderTh: fv ? 0 : enc[d.navy].th, orderV: (fv ? VIEW_FLEET.kn : NAVIES[d.navy].battleKn) * KN, think: 0,
         ai: fv ? false : !jp || !!last.jp, ahead: d.column ? last[d.navy] : null };
       if (last[d.navy]) count[d.navy]++;                     // 隊と隊のあいだは、1隻ぶん空ける
       d.ships.forEach((key, i) => {
         const k = count[d.navy]++;
         const s = fv ? makeShip(d.navy, key, i, (jp ? 0 : VIEW_FLEET.lead) - k * sp, jp ? 0 : -VIEW_FLEET.gap, 0, f)
-          : jp ? makeShip('jp', key, i, -k * sp, 0, 0, f) : makeShip('ru', key, i, 7000 + k * sp, -3200, Math.PI, f);
+          : makeShip(d.navy, key, i, enc[d.navy].x - Math.cos(enc[d.navy].th) * k * sp, enc[d.navy].z - Math.sin(enc[d.navy].th) * k * sp, enc[d.navy].th, f);
+        s.kIdx = k;      // 列の中の順番（隊のあいだの空きも数える）
         s.v = f.orderV; f.ships.push(s); byNavy[d.navy].push(s);
       });
       f.line = f.ships.slice(); f.flag = f.ships[0];
       divs.push(f); last[d.navy] = f;
     }
     fleets = { jp: divs.find(f => f.navy === 'jp'), ru: divs.find(f => f.navy === 'ru') };
-    CFG.replay = n === 'tsushima' ? { done: { jp: -1, ru: -1 } } : null; document.body.classList.toggle('replay', !!CFG.replay); $('resultText').hidden = false; { const el = document.getElementById('tsClock'); if (el) el.hidden = !CFG.replay; }
+    CFG.replay = n === 'tsushima' ? { done: { jp: -1, ru: -1 }, ev: {}, scene: 0, real: 0, fate: 0, lines: [], log: [], cam: null } : null; document.body.classList.toggle('replay', !!CFG.replay); $('resultText').hidden = false; tsDrawLines();
+    if (!CFG.replay && CFG.timeScale === 80) { CFG.timeScale = 40; for (const b of $('timeSeg').children) b.classList.toggle('on', +b.dataset.v === 40); }      // 80倍は再現モードだけ
+    { const el = document.getElementById('tsClock'); if (el) el.hidden = !CFG.replay; }
     if (CFG.replay) {      // 旗艦を 13:39 の位置・針路に置き、後ろの艦は同じ列を後ろへ並べ直す。旗艦だけが表どおりに動く（指揮と考える動きは止める）
       for (const f of divs) {
         const st = tsStart(f.navy), c = TS_SCRIPT[f.navy][0];
         for (const s of f.ships) {
-          const k = f.navy === 'jp' ? -s.x / sp : (s.x - 7000) / sp;
+          const k = s.kIdx;
           s.x = st.x - Math.cos(st.th) * k * sp; s.z = st.z - Math.sin(st.th) * k * sp; s.th = st.th; s.v = c.kn * KN; s.lx = s.x; s.lz = s.z;
           s.trail = []; for (let j = 60; j >= 0; j--) s.trail.push({ x: s.x - Math.cos(st.th) * j * TRAIL_STEP, z: s.z - Math.sin(st.th) * j * TRAIL_STEP, th: st.th });
         }
@@ -802,7 +924,10 @@
       }
     }
     applyScale();
-    view.tx = 3000; view.tz = -1500; view.az = 0; view.el = 40 * DEG; view.zoom = 1; view.dist = 9000; view.focus = null; view.mode = 'orbit'; document.body.classList.remove('onbridge', 'focusing', 'bino');
+    view.tx = 3000; view.tz = -1500;
+    view.az = 0;
+    // ふつうの戦いは、両軍の旗艦の真ん中を、三笠の側（北東）からスヴォーロフのほう（南西）へ向いて見る。敵が奥（上）に来る
+    if (!fv && !CFG.replay) { view.tx = (enc.jp.x + enc.ru.x) / 2; view.tz = (enc.jp.z + enc.ru.z) / 2; view.az = Math.atan2(enc.jp.x - enc.ru.x, enc.jp.z - enc.ru.z); } view.el = 40 * DEG; view.zoom = 1; view.dist = !fv && !CFG.replay ? Math.max(9000, 1.45 * Math.hypot(enc.jp.x - enc.ru.x, enc.jp.z - enc.ru.z)) : 9000; /* 両軍の旗艦が画面の上下に収まる距離（始めは約15km離れている） */ view.focus = null; view.mode = 'orbit'; document.body.classList.remove('onbridge', 'focusing', 'bino');
     buildHud(); setSpeedButtons(NAVIES.jp.battleKn);
     orderLine.visible = true;
     running = true;
@@ -868,14 +993,14 @@
   function pickTarget(s) {
     let best = null, bs = Infinity;
     for (const e of byNavy[other(s.navy)]) {
-      if (!e.alive) continue;
+      if (!e.alive || e.st === '拿捕') continue;      // st は再現モードだけで付く
       const sc = hypot(e.x - s.x, e.z - s.z) - (e === s.aimAt ? 400 : 0);     // いま狙っている敵は、少し遠くなっても狙い続ける
       if (sc < bs) { bs = sc; best = e; }
     }
     return best;
   }
   function gunnery(s, dt) {
-    const t = (s.target = CFG.peace || (CFG.replay && clock < TS_FIRE[s.navy]) ? null : pickTarget(s));
+    const t = (s.target = CFG.peace || (CFG.replay && !tsCanFire(s)) ? null : pickTarget(s));
     let nMain = 0, nSec = 0, beta = 0, r = Infinity;
     if (t) { beta = wrap(Math.atan2(t.z - s.z, t.x - s.x) - s.th); r = hypot(t.x - s.x, t.z - s.z); }
     s.beta = beta;
@@ -899,10 +1024,10 @@
         if (r <= tu.range) { if (Math.abs(want - tu.a) < 3 * DEG && Math.abs(wantEl - tu.el) < DEG && tu.reload <= 0) ready[key].push(tu); else wait[key]++; }
       }
     }
-    // 砲郭の副砲: 1門ずつ、自分の射界に敵がいるときだけ向きを合わせる。いなければ真横へ戻る
+    // 砲郭の副砲: 1門ずつ、自分の射界に敵がいるときだけ向きを合わせる。いなければ、撃たないときの向き（艦首か艦尾の側。stow）へ戻る
     for (const g of s.guns) {
       if (!g.alive) continue;
-      const bears = !!t && gunBears(g, beta), want = bears ? beta : g.side * Math.PI / 2;
+      const bears = !!t && gunBears(g, beta), want = bears ? beta : g.stow;
       g.aim = wrap(g.aim + clamp(wrap(want - g.aim), -8 * DEG * dt, 8 * DEG * dt));
       const wantEl = bears ? elevFor(g.maxEl, r, g.range) : 0;
       g.el += clamp(wantEl - g.el, -g.elRate * dt, g.elRate * dt);
@@ -1041,7 +1166,7 @@
     }
     const tail = f.line[f.line.length - 1];
     for (const s of f.ships) {
-      if (!s.alive || !s.out) continue;
+      if (!s.alive || !s.out || s.hold) continue;      // hold: 再現モードで、列と関係なく動かす艦
       s.outT += dt;
       if (s.jam) { s.jam.T -= dt; if (s.jam.T <= 0) s.jam = null; continue; }
       // 列の後ろに追いつけて、艦隊の速力について行けるなら、最後尾に戻る
@@ -1066,37 +1191,127 @@
     else { if (f.mode === 'together') { f.line.sort(ahead(f.orderTh)); f.mode = 'column'; } f.orderTh = wrap(th); }
   }
 
-  // 再現モード: 旗艦の針路・速力を、表の時刻に切り替える。画面の上の時刻（13:39 から数える）も更新する
-  function replayStep() {
-    for (const f of [fleets.jp, fleets.ru]) {
-      const tb = TS_SCRIPT[f.navy]; let k = -1; for (let i = 0; i < tb.length; i++) if (clock >= tb[i].t) k = i;
-      if (k > CFG.replay.done[f.navy]) { CFG.replay.done[f.navy] = k; setCourse(f, (tb[k].c - 90) * DEG, false); f.orderV = tb[k].kn * KN; }
+  // 再現モードの道具
+  const tsShips = () => divs.flatMap(f => f.ships);
+  const tsName = s => TS_SHORT[s.key] || s.name;
+  const tsStamp = t => { const sec = Math.floor(TS_T0 + t); return Math.floor(sec / 86400) + 27 + '日 ' + String(Math.floor(sec / 3600) % 24).padStart(2, '0') + ':' + String(Math.floor(sec / 60) % 60).padStart(2, '0'); };
+  // 艦を、列と関係なく、決めた針路と速力で動かす（落伍した艦・漂う艦・場面に1隻だけの艦）
+  function tsHold(s, th, v) {
+    const f = s.fleet, i = f.line.indexOf(s); if (i >= 0) f.line.splice(i, 1);
+    for (const g of divs) if (g !== f) { const j = g.line.indexOf(s); if (j >= 0) g.line.splice(j, 1); }
+    s.out = true; s.jam = null; s.hold = { th, v };
+  }
+  // 画面の上の1行。新しいものを下に足し、3行まで。実時間で約8秒で消える
+  function tsSay(t, text) {
+    const R = CFG.replay; R.lines.push({ text: tsStamp(t) + '　' + text, left: 8 });
+    if (R.lines.length > 3) R.lines.shift();
+    tsDrawLines();
+  }
+  function tsDrawLines() {
+    const el = $('tsEvent'), L = CFG.replay ? CFG.replay.lines : [];
+    el.textContent = L.map(l => l.text).join('\n'); el.hidden = !L.length;
+  }
+  function tsFate(e) {
+    const R = CFG.replay, list = (e.k || []).map(k => tsShips().find(s => s.key === k)).filter(s => s && s.alive);
+    if (e.k && !list.length) return;
+    for (const s of list) {
+      if (e.st === undefined) continue;
+      s.st = e.st;
+      if (e.st === '沈没') { s.hp = 0; s.alive = false; s.jam = null; sfx('sink', s.x, s.z); }
+      else if (e.st === '拿捕') tsHold(s, s.th, 0);      // 機関を止める（10:53）
+      else if (e.st === '航行不能') tsHold(s, s.th, 0);
+      else if (e.st === '落伍' && e.t >= hm(19, 0)) tsHold(s, Math.PI / 2, 5 * KN);      // 19時に列を出た艦は南へ（日本語版）。★速力は仮
+      else if (e.st === '降伏' && e.k.length === 1) tsHold(s, s.th, 0);
     }
-    // 14:50 にスヴォーロフが舵の故障で右へ回り続けて列を離れる（日本語版）。故障は右回り（+1）。列の指揮は、次の艦（アレクサンドル3世）が先頭になって引き継ぐ
-    if (!CFG.replay.jammed && clock >= hm(14, 50)) { CFG.replay.jammed = true; const sv = byNavy.ru[0]; if (sv && sv.alive) jamRudder(sv, 900, 1); }      // スヴォーロフが先に沈んでいたら、故障は起こさない（別の艦に起こすと、別の艦が離脱してしまう）
-    CFG.replay.ev = CFG.replay.ev || {};
-    TS_EVENTS.forEach((e, i) => {
-      if (CFG.replay.ev[i] || clock < e.t) return; CFG.replay.ev[i] = true;
-      const f = divs.filter(q => q.navy === e.navy)[e.div]; if (!f) return;
-      if (e.detach) { f.ahead = null; f.ai = false; f.mode = 'column'; f.orderV = TS_SCRIPT[e.navy][0].kn * KN; }
-      setCourse(f, (e.c - 90) * DEG, !!e.tg);
-    });
-    // 資料の時刻に起こす出来事: 14:27 浅間が舵の損傷で列を離れる（日本語版・英語版。修理 6分は英語版、復帰は列の後ろへ追いついたとき）、14:50 オスリャービャが右へ大きく回頭して離脱（日本語版）、15:10 オスリャービャが沈没（日本語版 15:07 または 15:10、英語版 15:10）
-    const R = CFG.replay, byName = (navy, n) => byNavy[navy].find(q => q.name === n);
-    if (!R.asama && clock >= hm(14, 27)) { R.asama = true; const q = byName('jp', '浅間'); if (q && q.alive) jamRudder(q, 360, 1); }
-    if (!R.osl && clock >= hm(14, 50)) { R.osl = true; const q = byName('ru', 'オスリャービャ'); if (q && q.alive) jamRudder(q, 900, 1); }
-    if (!R.oslSink && clock >= hm(15, 10)) { R.oslSink = true; const q = byName('ru', 'オスリャービャ'); if (q && q.alive) { q.hp = 0; q.alive = false; sfx('sink', q.x, q.z); } }
-    if (!R.over && clock >= TS_END) {      // 再現の終わり: 時間を止め、結果の欄（もう一度）で始めの画面へ戻れるようにする。勝敗の文は出さない
-      R.over = true; running = false;
-      $('resultTitle').textContent = '日本海海戦（再現）　15:20'; $('resultText').hidden = true; $('result').hidden = false;
+    R.log.push({ t: e.t, at: clock, k: list.map(s => s.key), st: e.st === undefined ? null : e.st, say: e.say || '' });
+    tsSay(e.t, (list.length ? list.map(tsName).join('・') + '　' : '') + (e.say || e.st));
+  }
+  // 時刻を飛ばして、次の場面の位置に艦を置き直す
+  function tsJump(i) {
+    const R = CFG.replay, sc = TS_SCENES[i], sp = spacing(), all = tsShips(), placed = new Set();
+    R.scene = i; R.real = 0; clock = sc.at; shells = []; P.n = 0; R.snap = true;
+    for (const f of divs) { f.line = []; f.ahead = null; f.ai = false; f.mode = 'column'; f.flag = null; f.cmdGap = 1e9; f.turns = null; }
+    for (const s of all) { s.out = false; s.outT = 0; s.slowT = 0; s.jam = null; s.hold = null; s.aimAt = null; s.sol = 0; s.turnK = 1; }
+    const put = (s, x, z, th, v) => {
+      s.x = x; s.z = z; s.lx = x; s.lz = z; s.th = th; s.v = v; s.w = 0; s.heel = 0;
+      s.trail = []; for (let j = 60; j >= 0; j--) s.trail.push({ x: x - Math.cos(th) * j * TRAIL_STEP, z: z - Math.sin(th) * j * TRAIL_STEP, th });
+    };
+    for (const g of sc.g) {
+      const list = (g.line || g.ships).map(k => all.find(s => s.key === k)).filter(s => s && s.alive);
+      if (!list.length) continue;
+      const th = (g.c - 90) * DEG, v = g.kn * KN, x = g.d * Math.sin(g.b * DEG), z = -g.d * Math.cos(g.b * DEG);
+      list.forEach((s, k) => { put(s, x - Math.cos(th) * k * sp, z - Math.sin(th) * k * sp, th, v); placed.add(s); });
+      if (g.line) {
+        const f = list[0].fleet; f.line = list; f.orderTh = th; f.orderV = v; f.turns = (g.turns || []).slice();
+        f.flag = ['mikasa', 'izumo', 'nikolai'].includes(list[0].key) ? list[0] : null; if (f.flag) f.cmdGap = 0;
+      } else for (const s of list) { tsHold(s, th, v); s.turns = (g.turns || []).slice(); }
     }
-    const sec = Math.floor(TS_T0 + clock), el = document.getElementById('tsClock');
-    if (el) { const t = String(Math.floor(sec / 3600)).padStart(2, '0') + ':' + String(Math.floor(sec / 60) % 60).padStart(2, '0'); if (el.textContent !== t) el.textContent = t; el.hidden = false; }
+    let n = 0;
+    for (const s of all) if (s.alive && !placed.has(s)) {      // 日本の艦は北へ、ロシアの艦は西へ離して置く（撃ち合わない距離）
+      const jp = s.navy === 'jp', k = n++;
+      put(s, jp ? k * sp * 2 : -60000, jp ? -60000 : k * sp * 2, -Math.PI / 2, 9 * KN); tsHold(s, -Math.PI / 2, 9 * KN);
+    }
+    R.cam = sc.cam || sc.g.flatMap(g => g.line || g.ships);
+    const lead = f => f.line[0] || f.ships.find(q => q.alive);
+    for (const id of ['jp', 'ru']) { const f = divs.find(q => q.navy === id && q.line.length && lead(q)) || divs.find(q => q.navy === id && aliveCount(q)); if (f) fleets[id] = f; }
+    if (view.focus && (!view.focus.alive || !R.cam.includes(view.focus.key))) focusShip(null);      // 近くで見ていた艦が次の場面にいないときは、全体へ戻る（艦橋に立っていれば降りる）
+  }
+  // 再現の終わり: 時間を止め、結果の欄に、両軍の沈没・拿捕・残った艦の数を出す。勝敗の文は出さない
+  function tsOver() {
+    const R = CFG.replay; R.over = true; running = false;
+    const count = id => { const L = byNavy[id], sunk = L.filter(s => !s.alive).length, cap = L.filter(s => s.alive && s.st === '拿捕').length; return { all: L.length, sunk, cap, left: L.length - sunk - cap }; };
+    R.result = { jp: count('jp'), ru: count('ru') };
+    const line = (name, c) => `${name} ${c.all}隻　沈没 ${c.sunk}・拿捕 ${c.cap}・残り ${c.left}`;
+    $('resultTitle').textContent = '日本海海戦（再現）';
+    $('resultText').textContent = tsStamp(TS_END) + '\n' + line('日本', R.result.jp) + '\n' + line('ロシア', R.result.ru); $('resultText').hidden = false;
+    R.lines = []; tsDrawLines(); $('result').hidden = false;
+  }
+  // 再現モード: 旗艦の針路・速力を表の時刻に切り替え、主力艦に起きたことを時刻どおりに起こし、何も起きない時間は飛ばす。画面の上の時刻も更新する
+  function replayStep(dt) {
+    const R = CFG.replay, real = dt / CFG.timeScale;
+    R.real += real;
+    if (R.lines.length) { for (const l of R.lines) l.left -= real; const n = R.lines.length; R.lines = R.lines.filter(l => l.left > 0); if (R.lines.length !== n) tsDrawLines(); }
+    if (R.scene === 0) {
+      for (const f of [fleets.jp, fleets.ru]) {
+        const tb = TS_SCRIPT[f.navy]; let k = -1; for (let i = 0; i < tb.length; i++) if (clock >= tb[i].t) k = i;
+        if (k > R.done[f.navy]) { R.done[f.navy] = k; setCourse(f, (tb[k].c - 90) * DEG, false); f.orderV = tb[k].kn * KN; }
+      }
+      // 14:50 にスヴォーロフが舵の故障で右へ回り続けて列を離れる（日本語版）。故障は右回り（+1）。列の指揮は、次の艦（アレクサンドル3世）が先頭になって引き継ぐ
+      if (!R.jammed && clock >= hm(14, 50)) { R.jammed = true; const sv = byNavy.ru[0]; if (sv && sv.alive) jamRudder(sv, 900, 1); }      // スヴォーロフが先に沈んでいたら、故障は起こさない（別の艦に起こすと、別の艦が離脱してしまう）
+      TS_EVENTS.forEach((e, i) => {
+        if (R.ev[i] || clock < e.t) return; R.ev[i] = true;
+        const f = divs.filter(q => q.navy === e.navy)[e.div]; if (!f) return;
+        if (e.detach) { f.ahead = null; f.ai = false; f.mode = 'column'; f.orderV = TS_SCRIPT[e.navy][0].kn * KN; }
+        setCourse(f, (e.c - 90) * DEG, !!e.tg);
+      });
+      // 資料の時刻に起こす舵の故障: 14:27 浅間が列を離れる（日本語版・英語版。修理 6分は英語版、復帰は列の後ろへ追いついたとき）、14:50 オスリャービャが右へ大きく回頭して離脱（日本語版）
+      const byKey = k => tsShips().find(q => q.key === k);
+      if (!R.asama && clock >= hm(14, 27)) { R.asama = true; const q = byKey('asama'); if (q && q.alive) jamRudder(q, 360, 1); }
+      if (!R.osl && clock >= hm(14, 50)) { R.osl = true; const q = byKey('oslyabya'); if (q && q.alive) jamRudder(q, 900, 1); }
+      // スヴォーロフは列へ戻らず、単独で北東へ向かう（日本語版）。★15:15 からの針路と速力は仮
+      if (!R.svAlone && clock >= hm(15, 15)) { R.svAlone = true; const q = byKey('suvorov'); if (q && q.alive) tsHold(q, -45 * DEG, 8 * KN); }
+    } else {
+      for (const f of divs) while (f.turns && f.turns.length && clock >= f.turns[0][0]) { const [, c, tg] = f.turns.shift(); setCourse(f, (c - 90) * DEG, !!tg); }
+      for (const s of tsShips()) while (s.hold && s.turns && s.turns.length && clock >= s.turns[0][0]) s.hold.th = (s.turns.shift()[1] - 90) * DEG;
+    }
+    while (R.fate < TS_FATE.length && clock >= TS_FATE[R.fate].t) tsFate(TS_FATE[R.fate++]);
+    // 漂うスヴォーロフは、列から大きく後ろに残って画面の外にいる。沈没（19:20）の少し前に、画面に入る所へ置き直す（★位置は仮）
+    if (R.scene === 2 && !R.svNear && clock >= hm(19, 17)) {
+      R.svNear = true;
+      const q = tsShips().find(s => s.key === 'suvorov'), by = tsShips().find(s => s.key === 'oryol');
+      if (q && q.alive && by) { q.x = by.x + 500; q.z = by.z + 2800; q.lx = q.x; q.lz = q.z; q.trail = [{ x: q.x, z: q.z, th: q.th }]; R.cam = [...R.cam, 'suvorov']; }
+    }
+    if (R.scene === 7 && !R.halt && clock >= hm28(10, 53)) { R.halt = true; for (const f of divs) if (f.navy === 'jp') f.orderV = 0; }      // 10:53 砲撃中止。日本側も行き足を止める★
+    // 次の場面へ。沈んでいく艦がある間（12秒）は待つ
+    const sc = TS_SCENES[R.scene], sinking = tsShips().some(s => !s.alive && s.sink < 12);
+    if (!R.over && clock >= sc.end && R.real >= sc.real && !sinking) { if (R.scene + 1 < TS_SCENES.length) tsJump(R.scene + 1); else tsOver(); }
+    const el = document.getElementById('tsClock');
+    if (el) { const t = tsStamp(Math.min(clock, TS_END)); if (el.textContent !== t) el.textContent = t; el.hidden = false; }
   }
   // ---------- 1コマぶん進める ----------
   function sim(dt) {                    // dt はゲームの秒
     clock += dt;
-    if (CFG.replay) replayStep();
+    if (CFG.replay && !CFG.replay.over) replayStep(dt);
     for (const f of divs) command(f, dt);
     // 井内さんの隊が全部沈んだら、残っている味方の隊を引き継ぐ。表示の基準にする敵の隊も、残っている隊へ移す
     if (!aliveCount(fleets.jp)) { const nx = divs.find(f => f.navy === 'jp' && aliveCount(f)); if (nx) { fleets.jp = nx; nx.ai = false; nx.ahead = null; setSpeedButtons(Math.round(nx.orderV / KN)); } }
@@ -1122,7 +1337,8 @@
       for (const s of f.ships) {
         if (!s.alive) continue;
         if (s.out) {                                                          // 列を離れた艦
-          if (s.jam) steer(s, s.th + s.jam.dir, capOf(s), dt);
+          if (s.hold) steer(s, s.hold.th, s.hold.v, dt);
+          else if (s.jam) steer(s, s.th + s.jam.dir, capOf(s), dt);
           else if (s.outT < CMD.haul || !tail) steer(s, s.outTh + s.outSide * CMD.haulDeg * DEG, capOf(s), dt);
           else follow(s, tail, dt);
         }
@@ -1132,12 +1348,12 @@
     }
     if (CFG.view) {                                     // 眺めるモード: 遠くへ行きすぎたら、元の海域へ向きを変える
       for (const f of divs) { const s = leaderOf(f); if (s && hypot(s.x, s.z) > 30000 && Math.cos(Math.atan2(-s.z, -s.x) - f.orderTh) < 0.5) setCourse(f, Math.atan2(-s.z, -s.x), false); }
-    } else if (!ended && (!navyAlive('jp') || !navyAlive('ru'))) finish(navyAlive('jp') > 0);
+    } else if (!ended && !CFG.replay && (!navyAlive('jp') || !navyAlive('ru'))) finish(navyAlive('jp') > 0);
   }
   function step(dtReal) {
     if (running) {
       const total = dtReal * CFG.timeScale, n = Math.ceil(total / 1);
-      for (let i = 0; i < n; i++) sim(total / n);
+      for (let i = 0; i < n && running; i++) sim(total / n);
     }
     updateShells(dtReal);
     if (divs) for (const f of divs) for (const s of f.ships) dress(s, dtReal);
@@ -1395,8 +1611,8 @@
           const fx = s.x + (fn.x * ct - fn.z * st) * S, fz = s.z + (fn.x * st + fn.z * ct) * S, fy = fn.y * S;
           const rise = Math.max(8 * S, (mastTop(s.model) * 1.08 - fn.y) * S) * (1.2 - 0.45 * clamp(kS, 0, 1)), vs = s.v * ts, buoy = 0.12 * S * Math.max(1, ts), dk = rand(0.03, 0.05);
           const vy = rise * k1 * rand(0.92, 1.05);
-          emit(fx + rand(-0.2, 0.2) * d0, fy - 0.3 * d0 + vy * age, fz + rand(-0.2, 0.2) * d0, ct * vs, vy, st * vs, SMOKE_COL / k1 * rand(0.9, 1.1), d0 * 1.25, d0 * 3.2,
-            dk, dk, dk + 0.01, 0.7, -buoy * k1, [0.22, 0.22, 0.24], k1, 0.02);      // 濃さはほぼすぐ上げる（0.12秒かけると、止まっているときは勢いが強く、口のすぐ上が透けてすき間に見えた）
+          emit(fx + rand(-0.2, 0.2) * d0, fy + 0.1 * d0 + vy * age, fz + rand(-0.2, 0.2) * d0, ct * vs, vy, st * vs, SMOKE_COL / k1 * rand(0.9, 1.1), d0 * 1.25, d0 * 3.2,
+            dk, dk, dk + 0.01, 0.85, -buoy * k1, [0.22, 0.22, 0.24], k1, 0.02);      // 濃さはほぼすぐ上げる（0.12秒かけると、止まっているときは勢いが強く、口のすぐ上が透けてすき間に見えた）
         }
       }
       if (s.colT > iv) { SMOKE_STAT.drop += Math.floor(s.colT / iv); s.colT %= iv; }      // 8粒で追いつかない分は捨てる
@@ -1477,8 +1693,8 @@
   // 縦の画面では、味方を手前、敵を奥に置く向き。横の画面では、味方と敵が左右に並ぶ向き
   const facingAz = (me, foe) => portrait() ? Math.atan2(me.x - foe.x, me.z - foe.z) : Math.atan2(me.z - foe.z, foe.x - me.x);
   // いまの向きのまま、pts の艦がすべて area に収まる、見る点と距離を求める
-  function fitArea(pts, az, el) {
-    const h = window.innerHeight, th = Math.tan(17.5 * DEG), tx = th * (area.r - area.l) / h * 0.86, ty = th * (area.b - area.t) / h * 0.86;      // 0.86: 名札と艦の長さの分の余白（仮の値）
+  function fitArea(pts, az, el, box = area, max = 24000) {
+    const h = window.innerHeight, th = Math.tan(17.5 * DEG), tx = th * (box.r - box.l) / h * 0.86, ty = th * (box.b - box.t) / h * 0.86;      // 0.86: 名札と艦の長さの分の余白（仮の値）
     const sa = Math.sin(az), ca = Math.cos(az), se = Math.sin(el), ce = Math.cos(el);
     let gx = 0, gz = 0, D = 1800; for (const s of pts) { gx += s.x / pts.length; gz += s.z / pts.length; }
     for (let k = 0; k < 8; k++) {
@@ -1490,11 +1706,11 @@
       const mx = (x0 + x1) / 2 * D * 0.9, my = (y0 + y1) / 2 * D * 0.9 / Math.max(0.2, se);
       gx += ca * mx - sa * my; gz += -sa * mx - ca * my;
     }
-    return [gx, gz, clamp(D, 1800, 24000)];
+    return [gx, gz, clamp(D, 1800, max)];
   }
-  function shiftView(dt, on) {
+  function shiftView(dt, on, extraY = 0) {      // extraY: 上下へ足すずらし（px。負で、絵が下へ動く）
     const w = window.innerWidth, h = window.innerHeight, k = 1 - Math.exp(-dt * 6);
-    const wx = on ? w / 2 - (area.l + area.r) / 2 : 0, wy = on ? h / 2 - (area.t + area.b) / 2 : 0;
+    const wx = on ? w / 2 - (area.l + area.r) / 2 : 0, wy = (on ? h / 2 - (area.t + area.b) / 2 : 0) + extraY;
     offX += (wx - offX) * k; offY += (wy - offY) * k;
     if (Math.abs(offX) + Math.abs(offY) < 0.5) { if (camera.view && camera.view.enabled) camera.clearViewOffset(); }
     else camera.setViewOffset(w, h, offX, offY, w, h);
@@ -1504,14 +1720,29 @@
     if (me) {
       let gx = me.x, gz = me.z, want = view.dist / view.zoom;
       const k = 1 - Math.exp(-dt * 2.5);
-      if (foe) {
+      const cam = CFG.replay && CFG.replay.cam;
+      if (cam) {      // 再現モードの、時刻を飛ばした後の場面: その場面の艦（沈んでいく艦も）を、欄に隠れない範囲に入れる
+        const pts = []; for (const f of divs) for (const s of f.ships) if (cam.includes(s.key) && (s.alive || s.sink < 18)) pts.push(s);
+        if (pts.length) {
+          const w = window.innerWidth, h = window.innerHeight;
+          if (phone()) {
+            // スマホは入る幅が狭いので、全部を入れると遠くなりすぎる（霞で見えない）ときは、ロシアの艦だけを入れる。場面が変わったときは、いちばん近くから入る向きに回す（指で回した後は変えない）
+            const ru = pts.filter(s => s.navy === 'ru'), set = ru.length && fitArea(pts, view.az, view.el, area, 1e6)[2] > 20000 ? ru : pts;
+            if (autoAz && !view.focus && CFG.replay.snap) { let best = Infinity; for (let i = 0; i < 24; i++) { const a = i * 15 * DEG, d = fitArea(set, a, view.el, area, 1e6)[2]; if (d < best - 1) { best = d; view.az = a; } } }
+            [gx, gz, want] = fitArea(set, view.az, view.el, area, 34000);
+          } else {      // パソコンでは、左右の一覧（約240px）と上下の欄（約170px）の内側。画面の中心に対して対称に取る
+            [gx, gz, want] = fitArea(pts, view.az, view.el, { l: Math.min(250, w * 0.2), r: w - Math.min(250, w * 0.2), t: h * 0.19, b: h * 0.81 }, 34000);
+          }
+        } else { gx = view.tx; gz = view.tz; }
+        if (CFG.replay.snap) { CFG.replay.snap = false; view.tx = gx; view.tz = gz; view.dist = want * view.zoom; }
+      } else if (foe) {
         // 生きている艦がすべて、左右の一覧に隠れない範囲に収まる距離まで引く
         let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
         // （隊がいくつもあるときは、井内さんの隊と、いちばん近い敵の隊を画面に入れる。ほかの隊はホイールで引くと見える）
         for (const f of [fleets.jp, foe.fleet]) for (const s of f.ships) if (s.alive) { x0 = Math.min(x0, s.x); x1 = Math.max(x1, s.x); z0 = Math.min(z0, s.z); z1 = Math.max(z1, s.z); }
         gx = (x0 + x1) / 2; gz = (z0 + z1) / 2;
         const r = hypot(x1 - x0, z1 - z0) / 2 + 100 * CFG.shipScale, safeW = clamp(1 - 480 / window.innerWidth, 0.45, 0.85);
-        want = clamp(Math.max(2 * r / (0.63 * camera.aspect * safeW), 2 * r / 0.72) + 300, 1800, 16000);
+        want = clamp(Math.max(2 * r / (0.63 * camera.aspect * safeW), 2 * r / 0.62) + 300, 1800, 30000);      // 上限 30,000m: 始めの配置（両軍が約15km離れる）で、両方の列が画面に入るように（前は 16,000m）
         if (phone()) {
           // 縦の画面では、指で回すまで、敵がいつも画面の奥（上）に来るようにゆっくり向きを合わせる（毎秒6°まで）
           if (autoAz && portrait() && !view.focus) view.az += clamp(wrap(facingAz(me, foe) - view.az), -6 * DEG * dt, 6 * DEG * dt);
@@ -1532,7 +1763,18 @@
     const fs = view.focus, br = view.mode === 'bridge' && fs && fs.model.bridge;
     const fov = br ? (view.bino ? 8.5 : view.fov) : 35, near = br ? 0.25 * CFG.shipScale : 10;
     if (camera.fov !== fov || camera.near !== near) { camera.fov = fov; camera.near = near; camera.updateProjectionMatrix(); }
-    shiftView(dt, phone() && !br);
+    // 艦を近くから、ほぼ水平に見るとき（「水面から」。仰角 2°より下で全部、10°より上では何もしない）は、水平線が画面の下から1/3に来るように、描く範囲を下へずらす
+    // （井内さん「水平線が画面の真ん中にあるけど、これだと船が上の方に行っちゃうから、下から1/3のところが水平線になるように」）。艦は水平線の上に立つので、画面の上の2/3に収まる
+    let hzY = 0;
+    if (fs && !br && !view.lock) {
+      const wgt = clamp((10 * DEG - view.el) / (8 * DEG), 0, 1);
+      if (wgt > 0) {
+        const cy = Math.max(0.5 * CFG.shipScale, view.dist * Math.sin(view.el)), ty0 = fs.model.length * CFG.shipScale * 0.055 * clamp(1 - view.el / (30 * DEG), 0, 1);
+        const up = (cy - ty0) / (view.dist * Math.cos(view.el)) / Math.tan(fov * DEG / 2) * window.innerHeight / 2;      // 今の水平線が、画面の中心より上にある量（px。負なら下）
+        hzY = -wgt * (window.innerHeight / 6 + up);
+      }
+    }
+    shiftView(dt, phone() && !br, hzY);
     if (br) {
       // 艦橋に立つ: 目の高さは床から1.62m。向きは艦首を基準に、ドラッグで見回す。横揺れ・縦揺れで目の位置は動くが、水平線は傾けない
       fs.group.updateMatrixWorld(true);
@@ -1599,7 +1841,8 @@
           el.appendChild(d);
           const tag = document.createElement('div'); tag.className = 'tag ' + id;
           $('tags').appendChild(tag);
-          d.querySelector('.t').textContent = (f.ships.length > 1 ? (s.idx + 1) + ' ' : '') + s.name;
+          d.querySelector('.t').textContent = (f.ships.length > 1 ? (s.idx + 1) + ' ' : '') + (CFG.replay ? tsName(s) : s.name);      // 再現モードは短い艦名（状態の札と並べても、どの艦か分かるように）
+          d.title = s.name;
           rows.set(s, { d, tag, chip: d.querySelector('.chip'), ld: d.querySelector('.ld i'), aim: d.querySelector('.a'), bar: d.querySelector('i'), m: d.querySelector('.m'), s: d.querySelector('.s') });
         }
       }
@@ -1619,23 +1862,24 @@
       const mt = s.turrets.filter(u => u.alive && u.main);
       r.ld.style.width = (s.alive && mt.length ? mt.reduce((c, u) => c + clamp(1 - Math.max(0, u.reload) / (u.load * s.fleet.k.load), 0, 1), 0) / mt.length * 100 : 0).toFixed(0) + '%';
       r.aim.textContent = s.alive ? Math.round(s.sol * 100) : 0;
-      const chip = !s.alive ? '' : s.jam ? '舵故障' : s.out ? '列外' : s === s.fleet.flag ? '旗艦' : '';
-      if (r.chip.textContent !== chip) { r.chip.textContent = chip; r.chip.hidden = !chip; r.chip.className = 'chip' + (chip === '旗艦' ? ' flag' : ''); }
-      const tag = s === s.fleet.flag || s.fleet.ships.length === 1 ? s.name : String(s.idx + 1);
+      const chip = s.st ? s.st : !s.alive ? '' : s.jam ? '舵故障' : s.out && !s.hold ? '列外' : s === s.fleet.flag ? '旗艦' : '';
+      if (r.chip.textContent !== chip) { r.chip.textContent = chip; r.chip.hidden = !chip; r.chip.className = 'chip' + (chip === '旗艦' ? ' flag' : s.st ? ' st' + (s.st === '沈没' ? ' sunk' : s.st === '拿捕' || s.st === '降伏' ? ' cap' : '') : ''); }
+      const tag = s.st ? tsName(s) + ' ' + s.st : s === s.fleet.flag || s.fleet.ships.length === 1 ? s.name : String(s.idx + 1);
       if (r.tag.textContent !== tag) r.tag.textContent = tag;
     }
     const gap = fleets.jp.cmdGap > 0 && running;
     $('ownCmd').hidden = !(fleets.jp.cmdGap > 0) || heads.size > 0; $('foeCmd').hidden = !(fleets.ru.cmdGap > 0) || heads.size > 0;
-    for (const [f, hd] of heads) hd.chip.hidden = !(f.cmdGap > 0 && aliveCount(f) > 0);
+    for (const [f, hd] of heads) hd.chip.hidden = !!CFG.replay || !(f.cmdGap > 0 && aliveCount(f) > 0);
     $('cmd').hidden = !gap; $('helm').classList.toggle('off', gap);
     if (gap) $('cmdV').textContent = 'あと' + Math.ceil(fleets.jp.cmdGap / CFG.timeScale) + '秒';
-    $('ownCount').textContent = navyAlive('jp') + '隻'; $('foeCount').textContent = navyAlive('ru') + '隻';
+    const afloat = id => CFG.replay ? byNavy[id].filter(s => s.alive && s.st !== '拿捕').length : navyAlive(id);      // 再現モードでは、拿捕された艦を数に入れない
+    $('ownCount').textContent = afloat('jp') + '隻'; $('foeCount').textContent = afloat('ru') + '隻';
     for (const [id, el] of [['jp', $('ownSum')], ['ru', $('foeSum')]]) {      // 艦隊全体の耐久（スマホで一覧を畳んでいるときに出す棒）
       const hp = byNavy[id].reduce((c, s) => c + (s.alive ? s.hp : 0), 0) / byNavy[id].length;
       el.style.width = hp.toFixed(0) + '%'; el.className = hp < 30 ? 'crit' : hp < 60 ? 'low' : '';
     }
     const me = leaderOf(fleets.jp), foe = me && enemyLead('jp', me.x, me.z);
-    $('rangeV').textContent = me && foe ? Math.round(hypot(foe.x - me.x, foe.z - me.z) / 10) * 10 + ' m' : '—';
+    $('rangeV').textContent = me && foe && !(CFG.replay && ((CFG.replay.scene > 2 && CFG.replay.scene < 8) || (foe && foe.st === '拿捕'))) ? Math.round(hypot(foe.x - me.x, foe.z - me.z) / 10) * 10 + ' m' : '—';
     $('courseV').textContent = String(compass(fleets.jp.orderTh)).padStart(3, '0') + '°';
     $('speedV').textContent = me ? (me.v / KN).toFixed(1) + ' ノット' : '—';
     FleetSound.engine(me && running ? me.v / (18 * KN) : 0);
@@ -1647,7 +1891,7 @@
     const w = window.innerWidth, h = window.innerHeight;
     for (const [s, r] of rows) {
       tagV.set(s.x, 30 * CFG.shipScale, s.z).project(camera);
-      const on = s.alive && tagV.z < 1 && Math.abs(tagV.x) < 1.05 && Math.abs(tagV.y) < 1.05;
+      const on = (s.alive || (!!CFG.replay && !!s.st && s.sink < 18)) && tagV.z < 1 && Math.abs(tagV.x) < 1.05 && Math.abs(tagV.y) < 1.05;
       r.tag.style.display = on ? '' : 'none';
       if (on) r.tag.style.transform = `translate(${((tagV.x + 1) / 2 * w).toFixed(1)}px,${((1 - tagV.y) / 2 * h).toFixed(1)}px) translate(-50%,-130%)`;
       // 射程の線の名札は、狙っている敵の方向から少しずらした円の上に置く
@@ -2118,7 +2362,10 @@
     if (m === 'low') { view.el = 1.0 * DEG; view.zoom = 0.55; }
     if (m === 'bridge') {
       // 立ち始めの位置: 形のファイルの bridge.area（[後ろの端, 前の端, 片側の幅] m）があれば、その範囲の後ろ寄りの真ん中（マストの柱に立たないよう、後ろの端から0.6m前）。無ければ今までどおり (1.0, 0)
-      const ar = s.model.bridge.area, startPx = ar ? Math.min(ar[1] - 0.35, ar[0] + 0.35 + 0.6) : 1.0;
+      // マストの柱が床の範囲にある艦で、立ち始めが柱のすぐ後ろになると、柱で前が見えない（出雲型）。そのときは柱の1.0m前に立つ
+      const ar = s.model.bridge.area, mm0 = s.model.bridge.mast;
+      let startPx = ar ? Math.min(ar[1] - 0.35, ar[0] + 0.35 + 0.6) : 1.0;
+      if (ar && mm0 !== null && mm0 !== undefined && startPx < mm0 + 1.0 && startPx > mm0 - 1.6) startPx = Math.min(ar[1] - 0.35, mm0 + 1.0);
       view.by = 0; view.bp = -0.08; view.fov = 62; view.px = startPx; view.pz = 0;
       if (!s.detailed) loadDetail(s.model.id, det => { if (det && s.alive && view.focus === s && !s.detailed) { attachDetail(s, det); addCrew(s, s.key); } });      // 戦いの最中は、立った艦だけ細部と人を足す
     }
@@ -2277,7 +2524,7 @@
     tip(side, i, ti, k = 0) { const s = byNavy[side][i], t = s.turrets[ti], v = new THREE.Vector3(t.len, 0, t.barrels > 1 ? (k ? t.gap : -t.gap) : 0); s.group.updateMatrixWorld(true); t.pivot.updateWorldMatrix(true, false); t.pivot.localToWorld(v); return [v.x, v.y, v.z]; },
     shellCam: () => { let d = 1e9; for (const q of shells) { if (q.t < 0) continue; const u = q.t / q.T, e = shellEnd(q); const p = new THREE.Vector3(q.x0 + (e.x - q.x0) * u, q.y0 + (e.y - q.y0) * u + 4 * q.h * u * (1 - u), q.z0 + (e.z - q.z0) * u); const dd = p.distanceTo(camera.position); p.project(camera); if (p.z < 1 && Math.abs(p.x) < 0.85 && Math.abs(p.y) < 0.85) d = Math.min(d, dd); } return Math.round(d); },      // 確認用: 画面の中（端を除く）に写っている、飛んでいる弾のカメラからの最短距離
     shellPx() { const sa = pSize.array, pa = pPos.array, n = pGeo.drawRange.count, v = new THREE.Vector3(); let m = 0, dm = 0; const sc = pMat.uniforms.scale.value; for (let i = P.n; i < n; i++) { v.set(pa[i * 3], pa[i * 3 + 1], pa[i * 3 + 2]).applyMatrix4(camera.matrixWorldInverse); const d = -v.z; if (d <= 0) continue; const px = sa[i] * sc / d; if (px > m) { m = px; dm = d; } } return { maxPx: +m.toFixed(1), at: Math.round(dm), H: renderer.getDrawingBufferSize(new THREE.Vector2()).y }; },      // 確認用: 飛んでいる弾の光の、画面での最大の大きさ（px）とそのカメラからの距離
-    ts: () => ({ on: !!CFG.replay, clock, alive: { jp: byNavy.jp.filter(q => q.alive).length, ru: byNavy.ru.filter(q => q.alive).length, ruNames: byNavy.ru.filter(q => !q.alive).map(q => q.name) }, nearest: (() => { const l = fleets.ru.line.find(q => q.alive); if (!l) return null; let m = Infinity, nm = ''; for (const q of byNavy.jp) if (q.alive) { const d = Math.hypot(q.x - l.x, q.z - l.z); if (d < m) { m = d; nm = q.name; } } return [Math.round(m), nm]; })(), ruLead: (q => q ? [q.x, q.z, q.th, q.name || q.key || ''] : null)(fleets.ru.line.find(q => q.alive)), jam: byNavy.ru.map(q => !!q.jam), shells: { jp: shells.filter(q => q.from && q.from.navy === 'jp').length, ru: shells.filter(q => q.from && q.from.navy === 'ru').length }, jp: byNavy.jp.map(q => [q.x, q.z, q.th]), ru: byNavy.ru.map(q => [q.x, q.z, q.th]) }),      // 確認用: 再現モードの時刻（13:39 からの秒）と全艦の位置・向き
+    ts: () => ({ on: !!CFG.replay, clock, scene: CFG.replay ? CFG.replay.scene : null, over: !!(CFG.replay && CFG.replay.over), log: CFG.replay ? CFG.replay.log : [], result: CFG.replay && CFG.replay.result || null, st: { jp: byNavy.jp.map(q => q.st || ''), ru: byNavy.ru.map(q => q.st || '') }, keys: { jp: byNavy.jp.map(q => q.key), ru: byNavy.ru.map(q => q.key) }, alive: { jp: byNavy.jp.filter(q => q.alive).length, ru: byNavy.ru.filter(q => q.alive).length, ruNames: byNavy.ru.filter(q => !q.alive).map(q => q.name) }, nearest: (() => { const l = fleets.ru.line.find(q => q.alive); if (!l) return null; let m = Infinity, nm = ''; for (const q of byNavy.jp) if (q.alive) { const d = Math.hypot(q.x - l.x, q.z - l.z); if (d < m) { m = d; nm = q.name; } } return [Math.round(m), nm]; })(), ruLead: (q => q ? [q.x, q.z, q.th, q.name || q.key || ''] : null)(fleets.ru.line.find(q => q.alive)), jam: byNavy.ru.map(q => !!q.jam), shells: { jp: shells.filter(q => q.from && q.from.navy === 'jp').length, ru: shells.filter(q => q.from && q.from.navy === 'ru').length }, jp: byNavy.jp.map(q => [q.x, q.z, q.th]), ru: byNavy.ru.map(q => [q.x, q.z, q.th]) }),      // 確認用: 再現モードの時刻（13:39 からの秒）と全艦の位置・向き
     nearParticles(side, i, R = 400) { const s = byNavy[side][i], out = []; for (let k = 0; k < P.n; k++) { const dx = P.x[k * 3] - s.x, dz = P.x[k * 3 + 2] - s.z; if (Math.hypot(dx, dz) > R * CFG.shipScale) continue; out.push({ dx: Math.round(dx), dy: Math.round(P.x[k * 3 + 1]), dz: Math.round(dz), age: +(1 - P.life[k] / P.max[k]).toFixed(3), s: Math.round(P.s0[k] + (P.s1[k] - P.s0[k]) * (1 - P.life[k] / P.max[k])), a: +P.c[k * 4 + 3].toFixed(2), dr: P.dr[k], ra: P.ra[k], vx: Math.round(P.v[k * 3]), vy: Math.round(P.v[k * 3 + 1]), vz: Math.round(P.v[k * 3 + 2]) }); } return out; },      // 確認用: 艦の近くの粒（煙の調べ用）
     shellStarts: () => shells.map(q => [q.x0, q.y0, q.z0]),
     // 確認用: 艦 side/i が撃って飛んでいる弾の出た位置と、いまの砲口の位置を、どちらもその艦から見た位置（前 x・横 z・高さ y、m）にして同じコマで返す。
@@ -2303,6 +2550,13 @@
     sink(side, i) { const t = byNavy[side][i]; t.hp = 0; t.alive = false; },
     hp(side, i, v) { byNavy[side][i].hp = v; },
     jam(side, i, T = 240) { jamRudder(byNavy[side][i], T); },
+    // 確認用: 生きている艦それぞれの、画面の上の位置（px）と、パネルに隠れない範囲（area）。スマホの幅で両艦隊が画面に入っているかを見る（tools/check_phone.py）
+    screen() {
+      const w = window.innerWidth, h = window.innerHeight, v = new THREE.Vector3(), out = { w, h, phone: phone(), area: { l: Math.round(area.l), r: Math.round(area.r), t: Math.round(area.t), b: Math.round(area.b) }, jp: [], ru: [] };
+      camera.updateMatrixWorld(true);
+      for (const id of ['jp', 'ru']) for (const q of byNavy[id]) { if (!q.alive) continue; v.set(q.x, 0, q.z).project(camera); out[id].push([Math.round((v.x + 1) / 2 * w), Math.round((1 - v.y) / 2 * h), v.z < 1 ? 1 : 0]); }
+      return out;
+    },
     state() {
       const f = id => byNavy[id].map(s => ({ name: s.name, div: s.fleet.id, x: Math.round(s.x), z: Math.round(s.z), course: compass(s.th), kn: +(s.v / KN).toFixed(1), hp: +s.hp.toFixed(1), alive: s.alive, main: s.bearMain, sec: s.bearSec, turrets: s.turrets.filter(t => t.alive).length, guns: s.guns.filter(g => g.alive).length, sol: +s.sol.toFixed(2), mainFire: s.turrets.filter(u => u.main).map(u => Math.round(u.lastFire)), mainRounds: s.turrets.filter(u => u.main).map(u => isFinite(u.rounds) ? u.rounds : null), ranges: [s.rangeMain, s.rangeSec], beta: Math.round(s.beta / DEG), rose: !!(s.rose && s.rose.mesh.visible) }));
       const fl = q => { return { id: q.id, name: q.name, ai: q.ai, ahead: q.ahead ? q.ahead.id : null, flag: q.flag ? q.flag.name : null, crew: q.crew, k: q.k, maxKn: q.ships.map(x => +(x.vmaxBase / KN).toFixed(2)), fire: q.fireMode, gap: Math.round(q.cmdGap), mode: q.mode, order: compass(q.orderTh), line: q.line.map(x => x.name), out: q.ships.filter(x => x.alive && x.out).map(x => x.name), jam: q.ships.filter(x => x.alive && x.jam).map(x => x.name) }; };

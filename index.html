@@ -29,7 +29,7 @@
   #ownCount,#foeCount{white-space:nowrap}
   .ship{display:grid;grid-template-columns:1fr 50px;align-items:center;column-gap:6px;padding:1px 0;cursor:pointer}
   .ship .nm{font-size:12px;font-weight:500;line-height:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .ship.dead .nm{color:var(--sub);text-decoration:line-through}
+  .ship.dead .nm{color:var(--sub)} .ship.dead .nm .t{text-decoration:line-through}
   .ship.focus .nm{color:var(--accent)}
   .bar{height:4px;border-radius:2px;background:rgba(255,255,255,.14);overflow:hidden}
   .bar i{display:block;height:100%;background:var(--hp);border-radius:2px;transition:width .25s}
@@ -43,6 +43,12 @@
   #range .v{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums}
   #range .l{font-size:12px;color:var(--sub)}
   body.replay #speedSeg,body.replay #turnSeg{display:none}
+  body:not(.replay) #timeSeg .rp{display:none}
+  /* 再現モード: 主力艦の状態の札と、出来事の1行 */
+  .chip.st{color:var(--hp-low)} .chip.sunk{color:#ff8d7c;border-color:rgba(224,98,79,.7)} .chip.cap{color:#9fd0ff;border-color:rgba(159,208,255,.6)}
+  body.replay .ship .nm{display:flex;align-items:center} body.replay .ship .nm .t{overflow:hidden;text-overflow:ellipsis;min-width:0} body.replay .ship .nm .chip{flex:none}
+  body.replay #resultText{white-space:pre-line;font-variant-numeric:tabular-nums;color:var(--text)}
+  #tsEvent{top:82px;left:50%;transform:translateX(-50%);padding:6px 14px;font-size:15px;font-weight:700;line-height:1.6;white-space:pre;text-align:center;font-variant-numeric:tabular-nums;pointer-events:none}
   #tsClock{position:absolute;left:calc(100% + 8px);top:0;padding:8px 14px;font-size:22px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;pointer-events:none}
   #helm{bottom:14px;left:50%;transform:translateX(-50%);padding:10px 12px;display:grid;grid-template-columns:auto auto;align-items:center;gap:8px 14px}
   #helm .now{grid-row:1 / span 2}
@@ -78,7 +84,7 @@
   .card .go.ghost{background:transparent;color:var(--text);border:1px solid var(--line);margin-left:10px;padding:11px 22px;font-size:15px;font-weight:600}
   /* 艦を眺めるモード: 戦いの表示を消して、艦の一覧と要目だけを出す */
   #gallery,#facts,#viewBar{display:none}
-  body.viewing #own,body.viewing #foe,body.viewing #range,body.viewing #helm,body.viewing #tune,body.viewing #cmd,body.viewing #tags{display:none!important}
+  body.viewing #tsEvent,body.viewing #own,body.viewing #foe,body.viewing #range,body.viewing #helm,body.viewing #tune,body.viewing #cmd,body.viewing #tags{display:none!important}
   body.viewing #gallery,body.viewing #facts{display:block}
   body.viewing #viewBar{display:flex}
   #viewBar{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);gap:8px;align-items:center;justify-content:center;flex-wrap:wrap;width:max-content;max-width:96vw}
@@ -147,10 +153,12 @@
     #range{display:flex;align-items:center;justify-content:center;gap:5px;padding:0 4px}
     #range .l{font-size:0} #range .l::before{content:"敵まで";font-size:11px}
     #range .v{font-size:15px;white-space:nowrap}
+    body.tuning #tsEvent{display:none}
     #tsClock{left:50%;top:calc(100% + 6px);transform:translateX(-50%);padding:3px 12px;font-size:17px}      /* 再現モードの時刻は、距離の欄の下に出す */
     #own:not(.fold),#foe:not(.fold){width:min(250px,72vw);height:auto;max-height:calc(100vh - var(--st) - var(--above) - 8px);max-height:calc(100dvh - var(--st) - var(--above) - 8px);overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y;z-index:8;background:rgba(12,22,32,.94)}
     .cond{margin:7px 0 3px} .ship{min-height:32px} .guns{margin-bottom:5px;flex-wrap:wrap;gap:1px 10px}
     #cmd{top:calc(var(--st) + 52px)}
+    #tsEvent{top:calc(var(--st) + 88px);width:max-content;max-width:calc(100vw - var(--sl) - var(--sr));white-space:pre-wrap;font-size:12px;padding:4px 9px}
     /* 下の操作盤 */
     #helm{left:var(--sl);right:var(--sr);bottom:var(--sb);transform:none;display:flex;flex-direction:column;align-items:stretch;gap:7px;padding:8px}
     #helm .now{display:flex;justify-content:center;align-items:baseline;gap:10px;min-width:0;font-size:12px}
@@ -170,7 +178,7 @@
     body.bino #own,body.bino #foe,body.bino #range,body.bino #helm,body.bino #soundBtn,body.bino #setBtn,body.bino #tags,body.bino #viewBar{display:none!important}
     body.bino #bridgeBar{bottom:calc(var(--sb) + 16px)!important}
     /* 出撃の前は、うしろの表示を消す */
-    body:has(.cover:not([hidden])) :is(#own,#foe,#range,#helm,#soundBtn,#setBtn,#tags){display:none}
+    body:has(.cover:not([hidden])) :is(#tsEvent,#own,#foe,#range,#helm,#soundBtn,#setBtn,#tags){display:none}
     .cover{padding:8px} .card{padding:22px 16px;width:min(520px,100%);max-height:100%;overflow-y:auto;touch-action:pan-y}
     .card .go{padding:12px 34px} .card .go.ghost{padding:11px 18px}
     /* 艦を眺める: 上に艦の名前（押すと一覧）と要目のボタン */
@@ -221,6 +229,8 @@
 
 <div id="range" class="panel"><div class="l">敵の先頭艦までの距離</div><div class="v" id="rangeV">—</div><div id="tsClock" class="panel" hidden></div></div>
 
+<div id="tsEvent" class="panel" hidden></div>
+
 <div id="cmd" class="panel" hidden>指揮を引き継ぎ中 <b id="cmdV"></b></div>
 
 <div id="helm" class="panel">
@@ -236,7 +246,7 @@
 
 <div id="tune" class="panel">
   <span>艦の大きさ</span><div class="seg" id="scaleSeg"><button data-v="1">実寸</button><button data-v="3">3倍</button><button data-v="5">5倍</button></div>
-  <span>時間の進み</span><div class="seg" id="timeSeg"><button data-v="10">10倍</button><button data-v="20">20倍</button><button data-v="40">40倍</button></div>
+  <span>時間の進み</span><div class="seg" id="timeSeg"><button data-v="10">10倍</button><button data-v="20">20倍</button><button data-v="40">40倍</button><button data-v="80" class="rp">80倍</button></div>
   <span>射界と射程</span><div class="seg" id="arcSeg"><button data-v="lead">先頭艦</button><button data-v="all">全艦</button><button data-v="none">なし</button></div>
   <span>影</span><div class="seg" id="shadowSeg"><button data-v="on" class="on">あり</button><button data-v="off">なし</button></div>
 </div>

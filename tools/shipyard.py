@@ -44,13 +44,48 @@ GUN_REACH = 9140  # 砲郭の15cm砲の弾が届く距離（m）の既定値。�
 TRACE = bool(os.environ.get("FLEET_TRACE"))
 
 
-def cmd(cid, params=None):
+def _cmd_raw(cid, params=None):
     if TRACE and cid not in ("sketch.create", "body.color"):
         print("  >", cid, (params or {}).get("label", ""), flush=True)
     r = cc._call("window.__ckCmd(%s,%s)" % (json.dumps(cid), json.dumps(params or {}, ensure_ascii=False)))
     if not r or not r.get("ok"):
         raise RuntimeError(f"{cid} が失敗: {r and r.get('error')} / {json.dumps(params, ensure_ascii=False)[:300]}")
     return r
+
+
+# 前後の折り返し。MIRROR[0] に X を入れているあいだ、作る形（スケッチと押し出し・斜めの棒・線）を、その X の面で前後に折り返す。
+# 後ろの艦橋を、前の艦橋と同じ造りで作るのに使う（艦橋の "as_fore"。三笠と敷島）。None のときは何もしない
+MIRROR = [None]
+_MIR_PEND = []
+
+
+def _mir_sketch(p, m):
+    out = []
+    for sh in p["shapes"]:
+        sh = dict(sh)
+        if sh["type"] == "circle":
+            sh["cx"] = round(2 * m - sh["cx"], 3)
+        elif sh["type"] == "poly":
+            sh["pts"] = [[round(2 * m - a, 3), c] for a, c in reversed(sh["pts"])]
+        elif sh["type"] == "rect":
+            sh["x"] = round(2 * m - sh["x"] - sh["w"], 3)
+        else:
+            raise RuntimeError("折り返せない形: " + sh["type"])
+        out.append(sh)
+    return dict(p, shapes=out)
+
+
+def cmd(cid, params=None):
+    m = MIRROR[0]
+    if m is not None and cid == "sketch.create":
+        if params["plane"] == "side":                      # 前後向きの押し出し（offset が X）は、長さが分かる押し出しの時に位置を決める
+            _MIR_PEND.append((params, m))
+            return {"ok": True}
+        params = _mir_sketch(params, m)                    # floor・front の面は、スケッチの横の軸が X
+    elif cid == "extrude" and _MIR_PEND:
+        sk, mm = _MIR_PEND.pop()
+        _cmd_raw("sketch.create", dict(sk, offset=round(2 * mm - sk["offset"] - params["depth"], 3)))
+    return _cmd_raw(cid, params)
 
 
 # ---------- 形を作る小さな道具（座標はすべて 艦の座標 X,Y,Z で渡す） ----------
@@ -182,6 +217,68 @@ def bored_barrel(label, axis, a, b, c1, c2, r, rh, depth, muzzle, rifling=None, 
         tri(bore, P(t0, a0, rh), P(depth, a1, rh), P(t0, a1, rh), radial(am, -1))
         tri(bore, P(depth, 0, 0), P(depth, a0, rh), P(depth, a1, rh), wf)
     PART_MESH.append((label, "glass", bore))
+
+
+def frustum_x(label, role, xa, xb, y, z, ra, rb, n=16):
+    """前後向きの、先へ細くなる筒（xa の端が半径 ra、xb の端が半径 rb）と、xb の端のふたの輪。CadKit を通さずに三角形で足す。
+    砲身の根元の太い筒（"barrel" の "jacket"）に使う。面はどれも外向き"""
+    tris = []
+
+    def tri(p, q, s_, want):
+        e1 = [q[i] - p[i] for i in range(3)]
+        e2 = [s_[i] - p[i] for i in range(3)]
+        nx = (e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0])
+        tris.extend((p + q + s_) if sum(nx[i] * want[i] for i in range(3)) >= 0 else (p + s_ + q))
+    P = lambda x, a, r: [x, y + r * math.cos(a), z + r * math.sin(a)]
+    w = [1 if xb > xa else -1, 0, 0]
+    for k in range(n):
+        a0, a1 = 2 * math.pi * k / n, 2 * math.pi * (k + 1) / n
+        am = (a0 + a1) / 2
+        out = [0, math.cos(am), math.sin(am)]
+        tri(P(xa, a0, ra), P(xb, a0, rb), P(xb, a1, rb), out)
+        tri(P(xa, a0, ra), P(xb, a1, rb), P(xa, a1, ra), out)
+        tri([xb, y, z], P(xb, a0, rb), P(xb, a1, rb), w)
+    PART_MESH.append((label, role, tris))
+
+
+def notch_rows(rows, notches):
+    """上から見た幅の表 [(X, 片幅), ...] を、丸いへこみ [(中心の X, 中心線からの距離, 半径), ...] で削る（左右対称）。
+    へこみの範囲に点を足し、その点の片幅を「円の内側の端」までに狭める。へこみが無ければ rows をそのまま返す"""
+    if not notches:
+        return list(rows)
+
+    def at(x):
+        for (x0, w0), (x1, w1) in zip(rows, rows[1:]):
+            if x0 <= x <= x1:
+                return w0 if x1 == x0 else w0 + (w1 - w0) * (x - x0) / (x1 - x0)
+        return None
+    xs = {x for x, _ in rows}
+    for xc, zc, R in notches:
+        xs |= {round(xc + R * q, 2) for q in (-1, -0.92, -0.75, -0.5, -0.25, 0, 0.25, 0.5, 0.75, 0.92, 1)}
+    out = []
+    for x in sorted(xs):
+        w = at(x)
+        if w is None:
+            continue
+        for xc, zc, R in notches:
+            if abs(x - xc) <= R:
+                w = min(w, zc - math.sqrt(max(0.0, R * R - (x - xc) ** 2)))
+        out.append((x, max(1.5, round(w, 2))))
+    return out
+
+
+def wedge_tris(a, b, c, n, half):
+    """三角形 a, b, c（3次元の点）を、向き n（長さ1）へ ±half ずらして厚みを付けた板の三角形（面は外向き）。CadKit を通さずに足す薄い支えの板に使う"""
+    P = [[p[i] + sg * half * n[i] for i in range(3)] for sg in (1, -1) for p in (a, b, c)]
+    cen = [sum(p[i] for p in P) / 6 for i in range(3)]
+    out = []
+    for i, j, k in ((0, 1, 2), (3, 5, 4), (0, 3, 4), (0, 4, 1), (1, 4, 5), (1, 5, 2), (2, 5, 3), (2, 3, 0)):
+        p, q, r = P[i], P[j], P[k]
+        u, v = [q[t] - p[t] for t in range(3)], [r[t] - p[t] for t in range(3)]
+        nn = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+        mid = [(p[t] + q[t] + r[t]) / 3 - cen[t] for t in range(3)]
+        out += (p + q + r) if sum(nn[t] * mid[t] for t in range(3)) >= 0 else (p + r + q)
+    return out
 
 
 def sym_plan(rows):
@@ -350,6 +447,20 @@ def roof_at(defn, f):
     return sup["top"] if lo <= f <= hi else deck_at(defn, f)
 
 
+def floor_at(defn, f, z=0):
+    """その位置の床の高さ。上部構造の屋根に "well"（煙突のまわりの一段低い所）がある艦では、その中は底の高さ。ほかは roof_at と同じ。"""
+    wl = defn["superstructure"].get("well")
+    if wl and wl[0] <= f <= wl[1] and abs(z) <= wl[2]:
+        return wl[3]
+    gp = defn["superstructure"].get("gap")
+    if gp and gp[0] < f < gp[1]:
+        cs = defn["superstructure"].get("casing")           # "casing": (後ろの端 f, 前の端 f)。煙突の囲いが、切れ目の一部だけにある艦（装甲巡洋艦）。その外は上甲板
+        if cs and not cs[0] <= f <= cs[1]:
+            return deck_at(defn, f)
+        return deck_at(defn, f) if abs(z) > gp[2] else gp[3] if len(gp) > 3 else roof_at(defn, f)
+    return roof_at(defn, f)
+
+
 def sup_width(defn, f):
     rows = defn["superstructure"]["rows"]
     for (f0, w0), (f1, w1) in zip(rows, rows[1:]):
@@ -406,7 +517,8 @@ def mast_spec(defn, m):
     spread（横の綱の甲板側の付け根の前後の広がり）、gaff（斜めの桁があるか）"""
     top = m.get("top", 500)
     mid = round(top * 0.62)
-    tops = m.get("tops") or [(round(mid * 0.63), 18, 5), (mid - 10, 22, 12)]
+    # "tops" を書いていない艦は決まりの桶2つ。"tops": [] と書いた艦は「見張り台なし」（シソイの後ろのマスト、薄い台 "platforms" だけの艦）
+    tops = m["tops"] if "tops" in m else [(round(mid * 0.63), 18, 5), (mid - 10, 22, 12)]
     # 帆桁は (高さ, 片側の長さ[, 吊る綱の上の端の高さ])。決まりのときの吊る綱は、前からの決まりの高さ
     yards = m.get("yards") or [(round(mid * 0.82), 90, mid - 4), (round(top * 0.72), 70, top - 30)]
     lower = m.get("lower", mid + 2)
@@ -428,8 +540,8 @@ def mast_spec(defn, m):
         joints = [(heel, top, 3, 9)]
     poles = [(None, lower, 6, 0)] + [tuple(j) for j in joints]
     return {"top": top, "lower": lower, "tops": tops, "yards": yards, "shrouds": m.get("shrouds", 3), "poles": poles,
-            "arms": m.get("arms"), "top_lights": m.get("top_lights"), "tower": m.get("tower", ()),
-            "shroud_y": m.get("shroud_y", max(t[0] for t in tops) - 2 if m.get("tops") else mid - 12),
+            "arms": m.get("arms"), "top_lights": m.get("top_lights"), "tower": m.get("tower", ()), "platforms": m.get("platforms", ()),
+            "shroud_y": m.get("shroud_y", max(t[0] for t in tops) - 2 if m.get("tops") else (max(q["y"] for q in m["platforms"]) - 2 - m["platforms"][0].get("t", 1.5)) if m.get("platforms") else mid - 12),
             "spread": m.get("spread", 22), "gaff": m.get("gaff", aft_most)}
 
 
@@ -467,7 +579,9 @@ def stacked_casemate(defn, g):
     その真下（前後の差が0.025以内）にある主甲板の砲には "skip" を返す。それ以外は None。"""
     if not defn.get("stack_casemates"):
         return None
-    ups = [q for q in defn["guns"] if q["deck"] == "upper"]
+    if g.get("mount") == "shield":                      # 盾だけの砲（砲ごとの "mount": "shield"）は、2階建ての砲郭に入れない
+        return None
+    ups = [q for q in defn["guns"] if q["deck"] == "upper" and q.get("mount") != "shield"]
     mains = [q for q in defn["guns"] if q["deck"] == "main"]
     if g["deck"] == "main":
         return "skip" if any(abs(q["f"] - g["f"]) <= 0.025 for q in ups) else None
@@ -481,9 +595,17 @@ def gun_mount(defn, g):
     """砲郭の砲の付け根の高さと、中心線からの距離。main は船体の側面、upper は上部構造の壁の少し内側。"""
     if g["deck"] == "upper":
         # "face": 砲郭の中心を上部構造の壁の面（角の斜めの面）に置く。砲郭は面から半分張り出し、砲身は面から出る（三笠の四隅。模型の写真）
-        return g.get("y", defn["superstructure"].get("base", defn["deck"]) + 13), round(sup_width(defn, g["f"]) - (0 if g.get("face") else 10), 1)
+        # "zp": 砲の付け根の、中心線からの距離（上部構造の切れ目 "gap" の中で、上甲板の舷の近くに立つ盾の砲。春日・日進）。書いた砲だけに効く
+        st = stacked_casemate(defn, g)
+        if isinstance(st, dict) and "zp" not in g:
+            # 2階建ての丸い砲郭（浅間型・出雲型）の上の階の砲: 付け根を、塔の外の壁の 1.2m 内側に置く（前は上部構造の壁の内側で、塔の外の壁まで 4.6m あり、砲身が塔からほとんど出なかった）
+            return g.get("y", defn["superstructure"].get("base", defn["deck"]) + 13), round(HullForm(defn).w(st["f"], st["y0"] + 10) - 4 + st["r"] - 12, 1)
+        return g.get("y", defn["superstructure"].get("base", defn["deck"]) + 13), g.get("zp", round(sup_width(defn, g["f"]) - (0 if g.get("face") else 10), 1))
     y = g.get("y", 35)
-    return y, round(HullForm(defn).w(g["f"], y) - 14, 1)
+    if stacked_casemate(defn, g) == "skip":                # 2階建ての砲郭の下の階の砲も、同じ塔の外の壁の 1.2m 内側
+        return y, round(HullForm(defn).w(g["f"], y - 1) - 4 + 24 - 12, 1)
+    # "dz": 砲の付け根を、舷側の面より外へ出す量（舷から張り出す縦の丸い砲郭 "side_drums" の中の砲。オスリャービャ）。書いた砲だけに効く
+    return y, round(HullForm(defn).w(g["f"], y) - 14 + g.get("dz", 0), 1)
 
 
 def emb_kind(defn, g):
@@ -513,6 +635,11 @@ def embrasures(defn, hf):
         xg, dep = X(g["f"]), e["depth"] * (1.0 if kind != "both" else 0.6)
         fwd = e["long"] if kind == "fore" else (14 if kind == "aft" else e["short"])
         aft = e["long"] if kind == "aft" else (14 if kind == "fore" else e["short"])
+        # 砲ごとの "emb_len": (艦尾へ, 艦首へ) と "emb_depth": その砲の凹みだけ、長さと深さを変える（ニコライ1世。艦首の砲の後ろへ長い凹み、艦尾の浅い凹み）。書いた砲だけに効く
+        if g.get("emb_len"):
+            aft, fwd = g["emb_len"]
+        if g.get("emb_depth"):
+            dep = g["emb_depth"]
         # 内側の壁: 砲のまわり（前後10）はいちばん深く、長いほうの端へ向かって浅くなる。短いほうの端は、舷側に直角の壁
         xs = [xg - aft, xg - 10, xg + 10, xg + fwd]
         ds = [dep if kind == "fore" else -1.5, dep, dep, dep if kind == "aft" else -1.5]
@@ -522,10 +649,32 @@ def embrasures(defn, hf):
         lip = [(x, wm(x, y0) + 2.5) for x in xs]
         cut = inner + [(xs[-1], far), (xs[0], far)]
         floor = inner + list(reversed(lip))
+        # 砲ごとの "emb_open": True。凹みが甲板まで開く（凹みの上に舷側の帯が残らず、甲板の縁ごと切り欠く。ニコライ1世の艦首側の2箇所。
+        # 井内さん「艦首側の舷側の凹みは甲板まで凹んでるよ」）。甲板の少し上まで削り、甲板の板と手すりを内側の壁の線（"inner"）に沿わせる。書いた砲だけに効く
+        opn_ = bool(g.get("emb_open"))
+        if opn_:
+            y1 = deck_at(defn, g["f"]) + 3
         out.append({"y0": round(y0, 1), "y1": round(y1, 1),
                     "cut": [[(round(x, 1), round(sd * z, 1)) for x, z in cut] for sd in (1, -1)],
                     "floor": [[(round(x, 1), round(sd * z, 1)) for x, z in floor] for sd in (1, -1)],
-                    "edge": [[(round(x, 1), round(sd * z, 1)) for x, z in lip] for sd in (1, -1)]})
+                    "edge": [[(round(x, 1), round(sd * z, 1)) for x, z in lip] for sd in (1, -1)],
+                    **({"open": True, "inner": [(round(x, 1), round(z, 1)) for x, z in inner]} if opn_ else {})})
+    return out
+
+
+def open_emb_rows(rows, embs):
+    """甲板の板の幅の表 [(X, 片幅), ...] を、甲板まで開いた凹み（"emb_open"）の所で、凹みの内側の壁の線まで狭める。"""
+    def at(x):
+        for (x0, w0), (x1, w1) in zip(rows, rows[1:]):
+            if x0 <= x <= x1:
+                return w0 + (w1 - w0) * (x - x0) / (x1 - x0) if x1 > x0 else w0
+        return rows[-1][1] if x > rows[-1][0] else rows[0][1]
+    out = list(rows)
+    for e in embs:
+        inn = e["inner"]
+        xa, xb = inn[0][0], inn[-1][0]
+        mid = [(xa - 0.2, at(xa - 0.2))] + [(x, max(1.5, min(at(x), z - 6))) for x, z in inn] + [(xb + 0.2, at(xb + 0.2))]
+        out = sorted([r for r in out if r[0] < xa - 0.3 or r[0] > xb + 0.3] + mid)
     return out
 
 
@@ -535,7 +684,7 @@ def anchor_bed(defn, hf):
         return None
     L, fc = defn["length"], defn.get("forecastle")
     top = fc["top"] if fc else defn["deck"]
-    f0, f1 = hf.f_top - 0.095, hf.f_top - 0.05
+    f0, f1 = defn.get("anchor_bed_f", (hf.f_top - 0.095, hf.f_top - 0.05))     # "anchor_bed_f": (後ろの端 f, 前の端 f)。錨床の位置（富士は艦首からやや離れた所）。書いた艦だけに効く
     return {"f0": f0, "f1": f1, "x0": round(-L / 2 + f0 * L, 1), "x1": round(-L / 2 + f1 * L, 1), "y0": top - 15, "y1": top + 3, "dep": 8, "top": top}
 
 
@@ -560,7 +709,7 @@ def expand_turrets(defn):
             else:                    # 舷側の砲塔: arc は [艦首から何度, 何度まで] をその舷の側へ測る
                 a0, a1 = t["arc"]
                 rest, half = side * (a0 + a1) / 2, (a1 - a0) / 2 + (3 if a0 == 0 or a1 == 180 else 0)
-            out.append({"f": t["f"], "z": z, "dir": d, "base": t.get("base", deck_at(defn, t["f"])), "spec": spec, "kind": t.get("kind", "12x2"), "shape": t.get("shape"), "ports": t.get("ports"), "sponson": t.get("sponson"),
+            out.append({"f": t["f"], "z": z, "dir": d, "base": t.get("base", deck_at(defn, t["f"])), "spec": spec, "kind": t.get("kind", "12x2"), "shape": t.get("shape"), "oval_dims": t.get("oval_dims"), "ports": t.get("ports"), "sponson": t.get("sponson"), "rake": t.get("rake"), "slots": t.get("slots"), "barrel": t.get("barrel"), "recess": t.get("recess"), "trunk": t.get("trunk"), "pear": t.get("pear"),
                         "rest": rest, "half": half, "stow": 0 if d > 0 else 180})
     return out
 
@@ -659,19 +808,30 @@ def build(defn):
             ids.append(r["result"]["sketchId"])
         for i in range(len(ids) - 1):
             cmd("loft", {"sketches": [ids[i], ids[i + 1]], "label": "hullfc", "exact": True})
-        cambered_deck([(X(f), max(1.5, hf.w(f, top) - 6)) for f in st if fc["from"] <= f <= hf.f_top + 1e-9], top)
+        cambered_deck(notch_rows([(X(f), max(1.5, hf.w(f, top) - 6)) for f in st if fc["from"] <= f <= hf.f_top + 1e-9],
+                                 [(X(t["f"]), abs(t["z"]), t["recess"]) for t in expand_turrets(defn) if t.get("recess") and t["z"] > 0 and t["f"] >= fc["from"] and t["base"] < top]), top)
         low = [f for f in st if aft_end - 1e-9 <= f <= fc["from"] + 1e-9]
     else:
         low = [f for f in st if aft_end - 1e-9 <= f <= hf.f_deck + 1e-9]
 
     # 甲板の板（木の色を付けるための薄い板）
-    cambered_deck([(X(f), max(1.5, hf.w(f, D) - 6)) for f in low], D)
+    eo_ = [e for e in embrasures(defn, hf) if e.get("open")]      # 甲板まで開いた凹み（"emb_open"）。無い艦は、今までと同じ板
+    if eo_:
+        cambered_deck(open_emb_rows([(X(f), max(1.5, hf.w(f, D) - 6)) for f in low], eo_), D)
+    else:
+        cambered_deck([(X(f), max(1.5, hf.w(f, D) - 6)) for f in low], D)
 
     # 砲門の凹み（主甲板の副砲が前後へ向けられるように、舷側を斜めに切り欠いた所）と、艦首の錨床。
     # CadKit の「削る」は、その形に重なる体を全部削るので、上部構造や砲を作る前のここで行う。凹みの床には薄い板（小さなデッキ）を置く
     embs = embrasures(defn, hf)
     for key in sorted({(e["y0"], e["y1"]) for e in embs}):
         cut_polys([p for e in embs if (e["y0"], e["y1"]) == key for p in e["cut"]], key[0], key[1])
+    # "recess": 舷側の砲塔のまわりを、砲塔が回れるように丸く削る半径（ボロジノ級の中央の副砲塔。井内さん「船体側を削っておかないと旋回できないのではないか」）。
+    # 砲塔の台の高さから甲板の上まで、船体を円柱の形に削る。削った底には "sponson" の台の上面が来る。書いた砲塔だけに効く
+    for t in expand_turrets(defn):
+        if t.get("recess") and t["z"] and t["base"] < deck_at(defn, t["f"]):
+            R_ = t["recess"]
+            cut_polys([[(X(t["f"]) + R_ * math.cos(2 * math.pi * k / 24), t["z"] + R_ * math.sin(2 * math.pi * k / 24)) for k in range(24)]], t["base"], deck_at(defn, t["f"]) + 1.3)
     bed = anchor_bed(defn, hf)
     if bed:
         wb = max(hf.w(bed["f0"], bed["y0"]), hf.w(bed["f0"], bed["top"]))
@@ -685,6 +845,37 @@ def build(defn):
         w0, w1 = hf.w(b["f0"], b["y0"]), hf.w(b["f1"], b["y0"])
         for sd in (1, -1):
             vpoly("barb", [(X(b["f0"]), sd * (w0 - 6)), (X(b["f1"]), sd * (w1 - 6)), (X(b["f1"]), sd * (w1 + b["out"])), (X(b["f0"]), sd * (w0 + b["out"]))], b["y0"], b["y1"])
+
+    # "side_drums": [{"f", "r", "out", "y0", "y1", "bowl"}, ...]: 舷側から丸く張り出す縦の半円筒の砲郭（ボロジノ級の艦首の7.5cm砲。1904年のボロジノの写真で、
+    # 主砲塔の脇の舷側に、下が椀の形の丸い砲郭が2つ並ぶ）。筒は y0 から y1（甲板の縁）まで、上の端で舷の外へ "out" だけ出る。"bowl": 筒の下の椀の深さ。書いた艦だけに効く
+    for dr_ in defn.get("side_drums", ()):
+        for sd in (1, -1):
+            zc_ = sd * (hf.w(dr_["f"], dr_["y1"]) + dr_["out"] - dr_["r"])
+            # "n": 筒と椀を、円ではなく n 角形で作る（三角形を減らす。春日・日進）。書いた張り出しだけに効く
+            cyl_ = (lambda r__, ya__, yb__: posts("barb", [(X(dr_["f"]), zc_)], r__, ya__, yb__, dr_["n"])) if dr_.get("n") else (lambda r__, ya__, yb__: vcyl("barb", X(dr_["f"]), zc_, r__, ya__, yb__))
+            cyl_(dr_["r"], dr_["y0"], dr_["y1"])
+            nb_ = 3
+            for q_ in range(nb_):
+                rq_ = dr_["r"] * math.sqrt(max(0.05, 1 - ((q_ + 0.5) / nb_) ** 2))
+                cyl_(rq_, dr_["y0"] - dr_["bowl"] * (q_ + 1) / nb_, dr_["y0"] - dr_["bowl"] * q_ / nb_)
+
+    # "side_wall": {"f0", "f1", "top"}: 舷側の壁が、その範囲だけ甲板より高く立ち上がる（ニコライ1世の中央。井内さん「中央の構造物は、舷側の壁が高くなって」、
+    # 1906年の真横の写真で f 0.207〜0.66 の舷側の上の縁が水線から約7.8m）。船体の幅のまま、甲板から "top" まで立てる。上の面は鉄。書いた艦だけに効く
+    swl_ = defn.get("side_wall")
+    if swl_:
+        n_ = max(2, round((swl_["f1"] - swl_["f0"]) / 0.02))
+        fs_ = [swl_["f0"] + (swl_["f1"] - swl_["f0"]) * k / n_ for k in range(n_ + 1)]
+        th_ = swl_.get("thick")
+        if th_:
+            # "thick": 壁の厚さ。書くと、中まで詰まった塊ではなく、舷側に沿う薄い壁になる（壁と内側のテラスの間は、甲板まで開いた溝）。
+            # "front": True で、前の端を左右に渡る壁で閉じる（艦橋の基礎とつながる面）。後ろの端は開いたまま
+            for sd in (1, -1):
+                pts_ = [(X(f), sd * round(hf.w(f, D), 1)) for f in fs_] + [(X(f), sd * round(hf.w(f, D) - th_, 1)) for f in reversed(fs_)]
+                vpoly("sup", pts_ if sd > 0 else pts_[::-1], D - 2, swl_["top"])
+            if swl_.get("front"):
+                vbox("sup", X(swl_["f1"]) - th_, X(swl_["f1"]), round(hf.w(swl_["f1"], D), 1), D - 2, swl_["top"])
+        else:
+            vpoly("sup", sym_plan([(X(f), round(hf.w(f, D), 1)) for f in fs_]), D - 2, swl_["top"])
 
     # 艦尾の回廊（艦尾をぐるりと回る張り出しの通路）
     sw = defn.get("sternwalk")
@@ -701,8 +892,111 @@ def build(defn):
     # 上部構造と、その屋根の板
     sup = defn["superstructure"]
     S, B = sup["top"], sup.get("base", D)
-    vpoly("sup", sym_plan([(X(f), hw) for f, hw in sup["rows"]]), B, S)
-    cambered_deck([(X(f), hw - 5) for f, hw in sup["rows"]], S)
+    gp_ = sup.get("gap")
+    if gp_:                                                # "gap" のある艦は、前後の塊と煙突の囲いを別々に立てる（説明は下の屋根の板の所）
+        vpoly("sup", sym_plan([(X(f), hw) for f, hw in sup["rows"] if f < gp_[0]] + [(X(gp_[0]), sup_width(defn, gp_[0]))]), B, S)
+        vpoly("sup", sym_plan([(X(gp_[1]), sup_width(defn, gp_[1]))] + [(X(f), hw) for f, hw in sup["rows"] if f > gp_[1]]), B, S)
+        cs_ = sup.get("casing")
+        vbox("sup", X(cs_[0]) if cs_ else X(gp_[0]) - 1, X(cs_[1]) if cs_ else X(gp_[1]) + 1, gp_[2], B, gp_[3] if len(gp_) > 3 else S)
+        # "bulwark": 切れ目の中の、舷の縁に沿う低い壁の高さ（装甲巡洋艦。1900年ごろの写真で、中央部の舷の上の縁に高さ約1.5mの壁があり、その内側は上甲板）。
+        # 上甲板の盾の砲の所は切り欠く。面だけで作る（外の面・内の面・上の面）。書いた艦だけに効く
+        bw_ = sup.get("bulwark")
+        if bw_:
+            cuts_ = [X(g["f"]) for g in defn["guns"] if g["deck"] == "upper" and gp_[0] < g["f"] < gp_[1]]
+            n_ = max(2, round((gp_[1] - gp_[0]) / 0.02))
+            fs_ = [gp_[0] + (gp_[1] - gp_[0]) * k / n_ for k in range(n_ + 1)]
+            bt_ = []
+            for fa_, fb_ in zip(fs_, fs_[1:]):
+                xa_, xb_ = X(fa_), X(fb_)
+                if any(xa_ - 13 < c_ < xb_ + 13 for c_ in cuts_):
+                    continue
+                for sd in (1, -1):
+                    wa_, wb_ = sd * (hf.w(fa_, B) - 0.6), sd * (hf.w(fb_, B) - 0.6)
+                    ia_, ib_ = wa_ - sd * 1.5, wb_ - sd * 1.5
+                    for q in ([[xa_, B, wa_], [xb_, B, wb_], [xb_, B + bw_, wb_], [xa_, B + bw_, wa_]],
+                              [[xa_, B, ia_], [xb_, B, ib_], [xb_, B + bw_, ib_], [xa_, B + bw_, ia_]],
+                              [[xa_, B + bw_, wa_], [xb_, B + bw_, wb_], [xb_, B + bw_, ib_], [xa_, B + bw_, ia_]]):
+                        bt_ += q[0] + q[1] + q[2] + q[0] + q[2] + q[3]
+            PART_MESH.append(("barb", "barb", [round(v, 2) for v in bt_]))
+        # "horns": {"plan": [(f, 片幅), ...], "deck": [...]}: 前の塊の前の面から、砲塔の左右へ伸びる角（上から見て、前の面が砲塔の分だけ凹む。春日・日進。
+        # 井内さん「春日、日進は前の艦橋の根元は砲塔の分凹んでるよ」）。片舷の多角形を書き、左右に立てる。書いた艦だけに効く
+        hn_ = sup.get("horns")
+        if hn_:
+            for sd in (1, -1):
+                vpoly("sup", [(X(f), sd * z) for f, z in hn_["plan"]], B, S)
+                if hn_.get("deck"):
+                    vpoly("deck", [(X(f), sd * z) for f, z in hn_["deck"]], S, S + 1.2)
+    else:
+        vpoly("sup", sym_plan([(X(f), hw) for f, hw in sup["rows"]]), B, S)
+    # "well": (後ろの端 f, 前の端 f, 片幅, 底の高さ): 上部構造の屋根の真ん中が、その範囲だけ一段低い（敷島。井内さん「煙突の周囲は一段下がっている」、模型の写真で、
+    # 短艇を載せる木の甲板の内側に、煙突と通風筒が立つ低い所がある）。箱を上から四角く削り、屋根の板は、前・後ろ・左右の帯に分ける。書いた艦だけに効く
+    wl_ = sup.get("well")
+    if wl_:
+        cut_polys([[(X(wl_[0]), wl_[2]), (X(wl_[1]), wl_[2]), (X(wl_[1]), -wl_[2]), (X(wl_[0]), -wl_[2])]], wl_[3], S + 2)
+        rr_ = [(X(f), hw - 5) for f, hw in sup["rows"]]
+        cambered_deck([q for q in rr_ if q[0] < X(wl_[0])] + [(X(wl_[0]), sup_width(defn, wl_[0]) - 5)], S)
+        cambered_deck([(X(wl_[1]), sup_width(defn, wl_[1]) - 5)] + [q for q in rr_ if q[0] > X(wl_[1])], S)
+        ws_ = [wl_[0]] + [f for f, _ in sup["rows"] if wl_[0] < f < wl_[1]] + [wl_[1]]      # 左右の帯は、屋根の縁の形に沿わせる（低い所の端が、屋根の角の斜めの所に掛かる艦）
+        for sd in (1, -1):
+            vpoly("deck", [(X(f), sd * (sup_width(defn, f) - 5)) for f in ws_] + [(X(wl_[1]), sd * wl_[2]), (X(wl_[0]), sd * wl_[2])], S, S + 1.2)
+    elif sup.get("gap"):
+        # "gap": (後ろの端 f, 前の端 f, 煙突の囲いの片幅[, 囲いの上面の高さ]): 上部構造が、前後の2つの全幅の塊と、その間の細い煙突の囲いに分かれる艦（富士。井内さん「富士はこれ」の図と模型の写真で、
+        # 前後の艦橋の下だけが全幅の床で、その間は上甲板が見え、真ん中に煙突の細い囲い、左右に短艇が梁の上に載る）。
+        # 木の床は前後の塊だけに張る。短艇の下には、舷から舷へ渡る梁と、それを支える柱を置く。書いた艦だけに効く
+        rr_ = [(X(f), hw - 5) for f, hw in sup["rows"]]
+        cambered_deck([q for q in rr_ if q[0] < X(gp_[0])] + [(X(gp_[0]), sup_width(defn, gp_[0]) - 5)], S)
+        cambered_deck([(X(gp_[1]), sup_width(defn, gp_[1]) - 5)] + [q for q in rr_ if q[0] > X(gp_[1])], S)
+        for fb_, zb_, *by_ in defn["boats"]:
+            for dxb_ in (-28, 28):
+                xb_ = X(fb_) + dxb_
+                if by_ or not X(gp_[0]) + 3 < xb_ < X(gp_[1]) - 3:
+                    continue
+                hwb_ = max(sup_width(defn, fb_) - 4, zb_ + 12)       # 梁は、塊の幅か、短艇の外の縁まで
+                vbox("sup", xb_ - 1.5, xb_ + 1.5, hwb_, S - 2.5, S)
+                posts("sup", [(xb_, sd * (hwb_ - 3)) for sd in (1, -1)], 1.5, B, S - 2.5, 6)      # 6角形の柱（円で作ると三角形が増える）
+    else:
+        cambered_deck([(X(f), hw - 5) for f, hw in sup["rows"]], S)
+    # 上ほど内へ丸く倒れる壁（ボロジノ級。井内さん「舷側が、甲板で一旦廊下みたいに細い部分があってからさらに内側でカーブしながら舷側が高いところまで行く」）。
+    # 垂直な壁（上の縁の形）の外に、下の縁の形から上の縁の形へ丸く倒れる面を足す。2つの形は同じ f の並び。書いた艦だけに効く
+    def skirt_(rb_, rt_, ya0_, ya1_, cv_):
+        assert [f for f, _ in rb_] == [f for f, _ in rt_], "skirt の rows は、壁の rows と同じ f の並びにする"
+        lv_ = [(ya0_, 1.0), ((ya0_ + ya1_) / 2, cv_), (ya1_, 0.0)]
+        tris_ = []
+        for sd in (1, -1):
+            for (fa_, wa_), (fb_, wb_), (_, ta_), (_, tb_) in zip(rb_, rb_[1:], rt_, rt_[1:]):
+                if wa_ - ta_ < 0.05 and wb_ - tb_ < 0.05:
+                    continue
+                for (ya_, ka_), (yb_, kb_) in zip(lv_, lv_[1:]):
+                    p00 = [X(fa_), ya_, sd * (ta_ + (wa_ - ta_) * ka_)]
+                    p10 = [X(fb_), ya_, sd * (tb_ + (wb_ - tb_) * ka_)]
+                    p11 = [X(fb_), yb_, sd * (tb_ + (wb_ - tb_) * kb_)]
+                    p01 = [X(fa_), yb_, sd * (ta_ + (wa_ - ta_) * kb_)]
+                    tris_ += (p00 + p11 + p10 + p00 + p01 + p11) if sd > 0 else (p00 + p10 + p11 + p00 + p11 + p01)
+        PART_MESH.append(("sup", "sup", tris_))
+    # "lower_tier": {"rows", "skirt", "base", "top", "curve"}: 上部構造の下の段。甲板（"base"）から "top" まで立つ壁で、上に木の甲板。"skirt" は下の縁の形
+    lt_ = defn.get("lower_tier")
+    if lt_:
+        vpoly("sup", sym_plan([(X(f), hw) for f, hw in lt_["rows"]]), lt_["base"], lt_["top"])
+        cambered_deck([(X(f), hw - 5) for f, hw in lt_["rows"]], lt_["top"])
+        if lt_.get("skirt"):
+            skirt_(lt_["skirt"], lt_["rows"], lt_["base"], lt_["top"], lt_.get("curve", 0.7))
+    # 上部構造の "skirt": {"rows", "y0", "curve"}: 高さ y0 での壁の形（屋根では上部構造の "rows" の形）
+    sk_ = sup.get("skirt")
+    if sk_:
+        skirt_(sk_["rows"], sup["rows"], sk_["y0"], S, sk_.get("curve", 0.6))
+    # "ext": [(後ろの端 f, 前の端 f, 片幅, 下の端の高さ), ...]: 屋根の床（テラス）が、その範囲だけ左右へ張り出す（ニコライ1世。井内さん「テラスは後部や左右の舷側で飛び出てたり、凸型になってたりする」）。
+    # 張り出しは下の端の高さから屋根までの箱で、上に木の床、外の3辺に低い鉄の壁。書いた艦だけに効く
+    for e0_, e1_, ehw_, ey_, *epost_ in sup.get("ext", ()):
+        hwm_ = sup_width(defn, (e0_ + e1_) / 2)
+        for sd in (1, -1):
+            if epost_ and epost_[0]:                       # 5つ目の値 True: 張り出しの外の角を、甲板から立つ柱で支える（下が開いた薄い床）
+                for xp_ in (X(e0_) + 4, X(e1_) - 4):
+                    vcyl("sup", xp_, sd * (ehw_ - 12), 1.5, deck_at(defn, e0_), ey_)
+            vbox("sup", X(e0_), X(e1_), (ehw_ - hwm_ + 6) / 2, ey_, S, sd * (ehw_ + hwm_ - 6) / 2)
+            vbox("deck", X(e0_) + 6, X(e1_) - 6, (ehw_ - 6 - hwm_ + 5) / 2, S, S + 1.2, sd * (ehw_ - 6 + hwm_ - 5) / 2)
+            vbox("sup", X(e0_), X(e1_), 3, S, S + 10, sd * (ehw_ - 3))
+            for xe_ in (X(e0_) + 3, X(e1_) - 3):
+                vbox("sup", xe_ - 3, xe_ + 3, (ehw_ - 6 - hwm_) / 2, S, S + 10, sd * (ehw_ - 6 + hwm_) / 2)
 
     # 砲塔（バーベットは船体側、砲塔と砲身は回る部品 t00, t01, ...）
     for i, t in enumerate(expand_turrets(defn)):
@@ -715,16 +1009,59 @@ def build(defn):
             pts_ = [(xc + R_ * math.cos(math.pi * k / 10), zc + sd_ * R_ * math.sin(math.pi * k / 10)) for k in range(11)]
             pts_ += [(xc - R_, zc - sd_ * R_), (xc + R_, zc - sd_ * R_)]
             vpoly("sup", pts_ if sd_ < 0 else pts_[::-1], base - dp_, base)
-        if sp["barb"]:
+        if t.get("trunk") and deck_at(defn, t["f"]) < base:
+            # "trunk": 半径。砲塔の台が甲板より高い所にあるとき、甲板から台の下まで立つ太い筒（弾を揚げる筒。ボロジノ級の前後の副砲塔は、低い甲板の上に張り出した台に載る）。書いた砲塔だけに効く
+            vcyl("barb", xc, zc, t["trunk"], deck_at(defn, t["f"]), base - (t["sponson"][1] if t.get("sponson") else 0))
+        if t.get("shape") == "pear":
+            # "pear"（富士・八島）: 台（露砲塔の壁）は円ではなく、前が丸く、艦の中央へ向かって細くなる梨形。その上に、前が丸く、後ろが平らで細い覆いが載って回る
+            # （富士・八島の12インチ砲塔の公式図 1906年掲載、Cassier's Magazine 1898 の平面図）。
+            # "pear": {"barb": (前の円の中心, 半径, 後ろの円の中心, 半径), "hood": (前の半径, 後ろの端, 後ろの片幅), "top": (前の半径, 後ろの端, 後ろの片幅, 片幅)}。
+            # 位置は回る中心からの長さで、砲の向きが＋。書いた砲塔だけに効く
+            pe_ = t["pear"]
+            ua_, ra_, ub_, rb_ = pe_["barb"]
+            th_ = math.pi / 2 + math.asin((ra_ - rb_) / (ua_ - ub_))
+            bp_ = [(ua_ + ra_ * math.cos(-th_ + 2 * th_ * k / 12), ra_ * math.sin(-th_ + 2 * th_ * k / 12)) for k in range(13)]
+            bp_ += [(ub_ + rb_ * math.cos(th_ + (2 * math.pi - 2 * th_) * k / 4), rb_ * math.sin(th_ + (2 * math.pi - 2 * th_) * k / 4)) for k in range(5)]
+            bp_ = [(xc + d * u_, zc + v_) for u_, v_ in bp_]
+            vpoly("barb", bp_ if d > 0 else bp_[::-1], base, base + sp.get("barb_h", 11))
+        elif sp["barb"]:
             vcyl("barb", xc, zc, sp["barb"], base, base + sp.get("barb_h", 11))
         label, y0 = f"t{i:02d}", base + (sp.get("barb_h", 11) if sp["barb"] else 0)
-        if t.get("shape") in ("oval", "flat_front", "box"):
+        if t.get("shape") == "pear":
+            # 覆い: 下の輪（前は半円、左右は後ろへ細くなる直線、後ろは平ら）と、上の輪（前の面が後ろへ倒れ、左右と後ろは少し内へ倒れる）を、頂点をそのままつなぐロフトで結ぶ。屋根は平ら
+            def pring(ru, back, hwb, hw, yy, n=8):
+                pts = [(ru * math.cos(-math.pi / 2 + math.pi * k / n), hw * math.sin(-math.pi / 2 + math.pi * k / n)) for k in range(n + 1)]
+                pts += [(-back, hwb), (-back, -hwb)]
+                pts = [(xc + d * u_, zc + v_) for u_, v_ in pts]
+                if d < 0:
+                    pts = pts[::-1]
+                r = cmd("sketch.create", {"plane": "floor", "offset": yy, "shapes": [{"type": "poly", "pts": [[round(a, 2), round(-c, 2)] for a, c in pts], "closed": True}]})
+                return r["result"]["sketchId"]
+            ph_, pt_ = pe_["hood"], pe_["top"]
+            cmd("loft", {"sketches": [pring(ph_[0], ph_[1], ph_[2], ph_[0], y0), pring(pt_[0], pt_[1], pt_[2], pt_[3], y0 + sp["hood_h"])], "label": label, "exact": True})
+        elif t.get("shape") == "facet":
+            # "facet"（富士）: 上から見て角を落とした多角形（10角。前は砲身に直角な平らな面）で、側面が全部内側へ倒れた低い覆い。
+            # 下の輪と、0.9m 内側へ縮めた上の輪を、頂点をそのままつなぐロフトで結ぶ
+            R_, hh = sp["hood"], sp["hood_h"]
+
+            def fring(rr, yy, n=10):
+                pts = [(xc + rr * math.cos(2 * math.pi * (k + 0.5) / n), rr * math.sin(2 * math.pi * (k + 0.5) / n)) for k in range(n)]
+                r = cmd("sketch.create", {"plane": "floor", "offset": yy, "shapes": [{"type": "poly", "pts": [[round(a, 2), round(-(zc + c), 2)] for a, c in pts], "closed": True}]})
+                return r["result"]["sketchId"]
+            cmd("loft", {"sketches": [fring(R_ * 1.03, y0), fring(R_ * 1.03 - 9, y0 + hh)], "label": label, "exact": True})
+        elif t.get("shape") in ("oval", "flat_front", "box"):
             # 砲室を上から見た形。"flat_front"（三笠。井内さん「大砲がついている方は平面で構成されてて後部が丸い」、プラモデルの写真、記念艦の砲塔の写真）:
             #   前は砲身に直角な平らな面と、左右の角を落とす斜めの平らな面。左右はまっすぐな面。後ろだけが半円。
             # "oval": 前も後ろも半円（もう使っていない）。どちらも屋根は平らで、前の面は後ろへ倒れ、後ろの面はまっすぐ立つ。
             # 下の輪と上の輪（前の面を後ろへ寄せた輪）を、頂点をそのままつなぐロフト（exact）で結ぶ
             h, hw, hh = sp["hood"], sp["hood"] * 0.8, sp["hood_h"]
             xr = xc - d * 0.45 * h                         # 後ろの半円の中心
+            # "oval_dims": (前へ, 後ろへ, 片幅): "oval" の砲室の寸法を、回る中心からの長さで決める。壁は垂直（"rake" を書けば倒れる）。
+            # 書いた砲塔だけに効く（ボロジノ級。井内さん「砲塔は長楕円みたいだよ」、上面図で主砲の砲室は約10.0×6.7m、副砲の砲室は約5.0×3.9m）
+            od_ = t.get("oval_dims") if t["shape"] == "oval" else None
+            if od_:
+                hw = od_[2]
+                xr = xc - d * (od_[1] - hw)
             cut = hw * 0.3                                 # 前の角を落とす幅（写真の目分量。仮）
 
             def ring(xf, yy, n=10):
@@ -744,21 +1081,26 @@ def build(defn):
                 r = cmd("sketch.create", {"plane": "floor", "offset": yy, "shapes": [{"type": "poly", "pts": [[round(a, 2), round(-(zc + c), 2)] for a, c in pts], "closed": True}]})
                 return r["result"]["sketchId"]
             ff = 0 if t["shape"] in ("flat_front", "box") else hw
-            lo = ring(xc + d * (0.8 * h - ff), y0)
-            hi = ring(xc + d * (0.5 * h - ff), y0 + hh)
+            # "rake": 前の面が、高さの分だけ後ろへ倒れる量（砲室の半径との比）。書いていない艦は 0.3（下の輪 0.8 -> 上の輪 0.5）で、今までと同じ。0 なら垂直
+            rk_ = t.get("rake")
+            fr_ = od_[0] if od_ else 0.8 * h
+            rkd_ = (0.0 if od_ else 0.3) if rk_ is None else rk_
+            lo = ring(xc + d * (fr_ - ff), y0)
+            hi = ring(xc + d * (fr_ - rkd_ * h - ff), y0 + hh)
             cmd("loft", {"sketches": [lo, hi], "label": label, "exact": True})
             if t.get("ports"):
                 # 前の面の大きな丸い砲門（ニコライ1世は1905年の写真で、砲身より太い暗い丸い穴が2つ）。前の面（後ろへ倒れた平面）に沿う暗い円板
                 pr_ = t["ports"]
                 yc_ = y0 + hh * 0.55
-                slope_ = 0.3 * h / hh                       # 前の面の、高さ1あたりの後ろへの倒れ
+                rkp_ = rkd_
+                slope_ = rkp_ * h / hh                      # 前の面の、高さ1あたりの後ろへの倒れ
                 ln_ = math.sqrt(1 + slope_ * slope_)
                 for dz_ in ([0] if sp["barrels"] == 1 else [-sp["gap"], sp["gap"]]):
                     def fp(k, rr):
                         a_ = 2 * math.pi * k / 16
                         uy, uz = rr * math.sin(a_), rr * math.cos(a_)
                         yy_ = yc_ + uy / ln_
-                        xf_ = xc + d * (0.8 * h - 0.3 * h * (yy_ - y0) / hh + 0.4)
+                        xf_ = xc + d * (fr_ - rkp_ * h * (yy_ - y0) / hh + 0.4 - ((hw - math.sqrt(max(0.0, hw * hw - dz_ * dz_))) if od_ else 0))
                         return [xf_, yy_, zc + dz_ + uz]
                     c_ = fp(0, 0)
                     tris_ = []
@@ -768,6 +1110,24 @@ def build(defn):
                     PART_MESH.append((label, "glass", tris_))
         else:
             vcyl(label, xc, zc, sp["hood"], y0, y0 + sp["hood_h"])
+            if t.get("slots"):
+                # "slots": 丸い砲室の前の面に、砲身ごとの縦長の暗い穴（砲を上下に振るための穴。1904年のアレクサンドル3世の写真で、砲身の根元のまわりに暗い大きな穴）。
+                # 円筒の面のすぐ外に、面に沿った暗い帯を置く。砲塔といっしょに回る。書いた砲塔だけに効く
+                R_, hh_ = sp["hood"], sp["hood_h"]
+                sw_ = sp["r"] + 1.3
+                ya_, yb_ = y0 + hh_ * 0.55 - sp["r"] - 1.5, y0 + hh_ - 1.5
+                st_tris = []
+                for dz_ in ([0] if sp["barrels"] == 1 else [-sp["gap"], sp["gap"]]):
+                    zs_ = [dz_ - sw_ + 2 * sw_ * k / 4 for k in range(5)]
+                    for za_, zb_ in zip(zs_, zs_[1:]):
+                        xa_, xb_ = xc + d * (math.sqrt(R_ * R_ - za_ * za_) + 0.3), xc + d * (math.sqrt(R_ * R_ - zb_ * zb_) + 0.3)
+                        q = [[xa_, ya_, zc + za_], [xb_, ya_, zc + zb_], [xb_, yb_, zc + zb_], [xa_, yb_, zc + za_]]
+                        # 面の表を砲の向き（外）へそろえる。法線の前後の成分 = (q1-q0) × (q3-q0) の x 成分
+                        if (-(q[1][2] - q[0][2]) * (q[3][1] - q[0][1])) * d < 0:
+                            q = q[::-1]
+                        st_tris += q[0] + q[1] + q[2] + q[0] + q[2] + q[3]
+                PART_MESH.append((label, "glass", st_tris))
+        turret_gaps(label, t, sp, xc, zc, d, y0)
         # 砲身と砲口の穴: 内径は口径から（"12x2" なら12インチ）。主砲は穴の入口に溝（ライフリング。砲塔の種類ごとの "rifling"）を入れる。
         # 副砲は浅い穴だけ。"muzzle_r": 主砲の砲口の外の半径（根元の sp["r"] から砲口へ細くする。三笠）
         cal = int(re.match(r"\d+", t["kind"]).group()) * IN_UNITS
@@ -775,22 +1135,56 @@ def build(defn):
         rif = sp.get("rifling") if main_ else None
         for dz in ([0] if sp["barrels"] == 1 else [-sp["gap"], sp["gap"]]):
             a, b = xc + d * sp["hood"] * 0.6, xc + d * sp["len"]
+            # "barrel": {"mz": 砲口の外の半径（根元の半径との比）, "jacket": (根元の太い筒の長さ（砲身の長さとの比）, 太さの比)}。
+            # 砲身は根元が太く、先へ細くなる（井内さん「根元が太くて徐々に細くなる」。1904年のアレクサンドル3世の写真で、根元の3〜4割が一段太い）。書いた砲塔だけに効く
+            bt_ = t.get("barrel")
             bored_barrel(label, "x", a, b, y0 + sp["hood_h"] * 0.55, zc + dz, sp["r"], cal / 2, 12 if main_ else 4, d,
-                         (rif[0], rif[1] * cal, rif[2]) if rif else None, n=20 if main_ else 16, r_mz=defn.get("muzzle_r") if main_ else None, m=12 if main_ else 10)
+                         (rif[0], rif[1] * cal, rif[2]) if rif else None, n=20 if main_ else 16,
+                         r_mz=(max(cal / 2 + 0.5, sp["r"] * bt_["mz"]) if bt_ else defn.get("muzzle_r") if main_ else None), m=12 if main_ else 10)
+            if bt_ and bt_.get("jacket"):
+                jl_, jr_ = bt_["jacket"]
+                frustum_x(label, None, a, a + (b - a) * jl_, y0 + sp["hood_h"] * 0.55, zc + dz, sp["r"] * jr_, sp["r"] * (jr_ - 0.06), n=16)
 
     # 煙突（付け根の太い筒・本体・上の黒い帯）
     for fn in defn["funnels"]:
-        x, z, r, top, y0 = X(fn["f"]), fn.get("z", 0), fn["r"], fn["top"], roof_at(defn, fn["f"])
+        x, z, r, top, y0 = X(fn["f"]), fn.get("z", 0), fn["r"], fn["top"], floor_at(defn, fn["f"], fn.get("z", 0))
+        # "base": (根元の台が煙突より外へ出る量, 台の高さ)。書いていない艦は (0.7m, 1.4m) で、今までと同じ（ナヒーモフは1903年の写真で、幅6.5m・上面11.2mの広い台）
+        bx_, bh_ = fn.get("base", (7, 14))
         if fn.get("rz"):
-            vell("sup", x, z, r + 7, fn["rz"] + 7, y0, y0 + 14)
+            vell("sup", x, z, r + bx_, fn["rz"] + bx_, y0, y0 + bh_)
         else:
-            vcyl("sup", x, z, r + 7, y0, y0 + 14)
-        yb = round(top - defn.get("funnel_band", 0.2) * (top - (y0 + 14)))     # 煙突の上の黒い帯が始まる高さ
+            vcyl("sup", x, z, r + bx_, y0, y0 + bh_)
+        # "pipes": [(煙突の中心からの前後 +が艦首, 半径, 先の高さ), ...]。煙突に沿う細い蒸気の管と、先の小さな傘（ナヒーモフ）。書いた艦だけに効く
+        for pdx_, ppr_, ppt_ in fn.get("pipes", ()):
+            if fn.get("pipe_band"):
+                # "pipe_band": 管を煙突と同じ塗り分けにする（上の黒い帯が、煙突の帯と同じ高さから始まる。ニコライ1世。井内さん「煙突の前後に細い配管が煙突から少し離れて配置されて、同じ塗り分け」）。書いた艦だけに効く
+                ypb_ = round(top - defn.get("funnel_band", 0.2) * (top - (y0 + bh_)))
+                vcyl("fun", x + pdx_, z, ppr_, y0, ypb_)
+                vcyl("cap", x + pdx_, z, ppr_ + 0.3, ypb_, ppt_)
+                continue
+            ypb2_ = round(top - defn.get("funnel_band", 0.2) * (top - (y0 + bh_)))
+            if not defn.get("funnel_cap_h") and ppt_ - 3 > ypb2_ + 2:     # 管も、煙突の黒い帯の高さから上を黒くする（井内さん「煙突の横の配管も高さで黄色、黒に塗り分けてください」）
+                vcyl("fun", x + pdx_, z, ppr_, y0, ypb2_)
+                vcyl("cap", x + pdx_, z, ppr_ + 0.3, ypb2_, ppt_ - 3)
+            else:
+                vcyl("fun", x + pdx_, z, ppr_, y0, ppt_ - 3)
+            vcyl("cap", x + pdx_, z, ppr_ + 1, ppt_ - 3, ppt_)
+        yb = round(top - defn.get("funnel_band", 0.2) * (top - (y0 + bh_)))     # 煙突の上の黒い帯が始まる高さ
+        # 煙突の口: 先の面を、暗い穴にする（井内さん「煙が煙突の上部から出ていないように見える」。上から見ると、先が灰色のふたに見えて、煙がふたの向こうから出ているように見えた）
+        dark_disc("hole", x, z, fn.get("r2", r) - 0.6, top + 0.3, n=20, rz=(fn["rz"] - 0.6) if fn.get("rz") else None)
+        # "funnel_cap_h": 煙突の先の黒い帯の高さ（割合ではなく、高さそのもの）。日本の艦（井内さん「日本艦は煙突の最上部が少しだけ黒くなってある」。1905年の三笠と春日の写真で、
+        # 先のすぐ下に外へ出た縁の輪があり、その上の約0.5mが暗い）。書いた艦は、2段の煙突の段の帯を煙突と同じ色にする。書いた艦だけに効く
+        fch_ = defn.get("funnel_cap_h")
+        if fch_:
+            yb = round(top - fch_, 1)
         if fn.get("step"):
             # 2段の煙突（下の太い外筒と、その上の少し細い筒）。"step": 段の高さ、"r2": 上の筒の半径（吾妻は側面図で読んだ）
             st_, r2_ = fn["step"], fn["r2"]
-            vcyl("fun", x, z, r, y0 + 14, st_)
-            vcyl("cap", x, z, r + 0.4, st_ - 6, st_)      # 段の所の帯（側面図で、外筒の上の縁に太い線）
+            vcyl("fun", x, z, r, y0 + bh_, st_)
+            vcyl("fun" if fch_ else "cap", x, z, r + 0.4, st_ - 6, st_)      # 段の所の帯（側面図で、外筒の上の縁に太い線）
+            if fn.get("band_at_step"):                     # "band_at_step": 上の細い筒を、段から先まで全部黒い帯の色にする（シソイ。1902年の写真で、上の細い筒が黒い）。書いた艦だけに効く
+                vcyl("cap", x, z, r2_ + 0.6, st_, top)
+                continue
             yb = max(yb, st_ + 10)
             vcyl("fun", x, z, r2_, st_, yb)
             vcyl("cap", x, z, r2_ + 0.6, yb, top)
@@ -798,11 +1192,20 @@ def build(defn):
         if fn.get("rz"):
             # 小判形（"rz": 左右の半径。"r" は前後の半径）。根元の台も同じ形
             rz_ = fn["rz"]
-            vell("fun", x, z, r, rz_, y0 + 14, yb)
+            vell("fun", x, z, r, rz_, y0 + bh_, yb)
             vell("cap", x, z, r + 0.6, rz_ + 0.6, yb, top)
             continue
-        vcyl("fun", x, z, r, y0 + 14, yb)
+        vcyl("fun", x, z, r, y0 + bh_, yb)
         vcyl("cap", x, z, r + 0.6, yb, top)
+
+    # 煙突の脇の大きな通風筒（富士。1908年の写真で、前の煙突の脇に高さ約5.6m・口の幅約2.5mの曲がった通風筒）。
+    # "big_vents": [(前後の位置 f, 中心線からの距離, 高さ, 口の半径), ...]。左右に1つずつ、口は艦首へ向ける。書いた艦だけに効く
+    for f_, z_, h_, r_ in defn.get("big_vents", ()):
+        yv_ = floor_at(defn, f_, z_)
+        for sd in (1, -1):
+            # 12角形の筒で作る（円で作ると1本で三角形が約300。追加の直し11 で、艦の数が増えても上限に収まるように減らした）
+            posts("vent", [(X(f_), sd * z_)], r_ * 0.6, yv_, yv_ + h_ - r_, 12)
+            hx("vent", X(f_) - r_ * 0.6, X(f_) + r_ * 1.2, yv_ + h_ - r_, sd * z_, r_, 12)
 
     # 見張り台も帆桁もない細い柱（ナヴァリンの艦橋の後ろ。"poles": [(前後の位置 f, 先の高さ, 半径), ...]。上部構造の屋根から立てる）
     for f_, top_, r_ in defn.get("poles", ()):
@@ -814,6 +1217,7 @@ def build(defn):
         ms_ = mast_spec(defn, m)
         top, lower = ms_["top"], ms_["lower"]
         vcyl("mast", x, 0, 6, y0, lower)                   # 太い下の柱
+        dark_ring("hole", x, 0, 6.4, roof_at(defn, m["f"]), roof_at(defn, m["f"]) + 2.5, n=12)      # 柱の根元の暗い帯
         for t0_, t1_, tr_ in ms_["tower"]:                 # マストの下の太い白い塔（ウシャーコフ級。"tower": [(下の端, 上の端, 半径), ...]。下の端 0 は甲板から）
             vcyl("sup", x, 0, tr_, max(t0_, y0), t1_)
         pl_ = ms_["poles"]
@@ -822,6 +1226,8 @@ def build(defn):
             b0, b1, br, bd = pl_[k]
             vcyl("mast", x + bd, 0, br, b0, b1)
             if bd != ad:
+                dark_ring("hole", x + ad, 0, ar + 0.4, b0 - 2.0, b0, n=10)          # 継ぎ目の帽子のすぐ下と、すぐ上の暗い線
+                dark_ring("hole", x + bd, 0, br + 0.4, a1 + 1, a1 + 3.0, n=10)
                 xa, xb = min(x + ad - ar, x + bd - br) - 1, max(x + ad + ar, x + bd + br) + 1
                 hw_ = max(ar, br) + 1
                 if a1 - b0 <= 15:                          # 重なりが短い継ぎ目は、重なり全体を1つの四角い帽子で包む（三笠の約41mの継ぎ目は写真で高さ約1mの箱）
@@ -847,6 +1253,8 @@ def build(defn):
             cmd("sketch.create", {"plane": "floor", "offset": ty + fl_["t"], "shapes": [{"type": "circle", "cx": x, "cy": 0, "r": tr},
                                                                                      {"type": "circle", "cx": x, "cy": 0, "r": tr - fl_["wall_t"]}]})
             cmd("extrude", {"depth": top_wall(th), "mode": "new", "label": "mast"})
+            dark_disc("hole", x, 0, tr - fl_["wall_t"] - 0.3, ty + fl_["t"] + 0.3, n=14)      # 桶の中の暗い床（中が深く見える）
+            dark_ring("hole", x, 0, tr + 0.35, ty - 0.2, ty + fl_["t"] + 1.2, n=14)           # 桶の足元の暗い線
             if ms_["arms"] and (ty, tr, th) == ms_["tops"][0]:
                 # 桶の底から左右へ張り出す三角形の板の腕（外へ行くほど細い。丸い軽め穴つき）。腕の先に上の柱を支える綱を掛ける
                 # （三笠は1905年の写真。"arms": (腕の先の中心からの距離, 根元の板の深さ, 穴の数)）
@@ -872,14 +1280,60 @@ def build(defn):
                                                                                     {"type": "circle", "cx": x, "cy": 0, "r": pr_ - 2}]})
                 cmd("extrude", {"depth": pd_, "mode": "new", "label": "mast"})
         x = x_m
+        # 薄い台 "platforms": [{"y": 床の高さ, "r": 外の半径, "t": 厚さ, "arms": 下の三角の支えの数, "dx": マストからの前後のずれ（+が艦首）, "light": 載せる探照灯の数}]
+        # 桶ではない、壁のない薄い台（ボロジノ級の星形の張り出し、八雲・春日・敷島の小さな台）。人は立たせない（tops_of に入れない）。書いた艦だけに効く
+        for pf in ms_["platforms"]:
+            py_, pr_, pt_, pdx_ = pf["y"], pf["r"], pf.get("t", 1.5), pf.get("dx", 0)
+            xq_ = x_m + pole_dx(ms_, py_)                  # その高さの柱の中心
+            vcyl("mast", xq_ + pdx_, 0, pr_, py_ - pt_, py_)
+            na_ = pf.get("arms", 0)
+            if na_:
+                # 支え: 柱の面から外の縁へ斜めに上がる薄い三角形の板（三笠の腕と同じ考え方）。ずれた台（dx）は、ずれた向きへ1枚だけ
+                mr_ = 6 if py_ < lower else 3
+                ad_ = pf.get("arm_d", max(5, round(pr_ * 0.45)))
+                angs_ = [0 if pdx_ > 0 else math.pi] if pdx_ else [2 * math.pi * k / na_ + (math.pi / na_ if na_ % 2 == 0 else 0) for k in range(na_)]
+                for a_ in angs_:
+                    ca_, sa_ = math.cos(a_), math.sin(a_)
+                    rout_ = (pr_ + abs(pdx_)) - 1
+                    pa_ = [xq_ + ca_ * mr_, py_ - pt_, sa_ * mr_]
+                    pb_ = [xq_ + ca_ * rout_, py_ - pt_, sa_ * rout_]
+                    pc_ = [xq_ + ca_ * mr_, py_ - pt_ - ad_, sa_ * mr_]
+                    PART_MESH.append(("mast", "mast", wedge_tris(pa_, pb_, pc_, [-sa_, 0, ca_], 0.5)))
         for yy, half, *_ in ms_["yards"]:                 # 帆桁（その高さの柱に付ける）
             xd_ = x + pole_dx(ms_, yy)
             vbox("mast", xd_ - 1.5, xd_ + 1.5, half, yy, yy + 3)
+
+    def canvas_ring(x0_, x1_, hw_, ya_, yb_, t_=0.6):
+        # 床の縁に張った布の囲い（手すりに張った布。写真では壁のように見える）。薄い箱4枚。役割 "canvas"
+        vbox("canvas", x0_, x1_, t_ / 2, ya_, yb_, hw_ - t_ / 2)
+        vbox("canvas", x0_, x1_, t_ / 2, ya_, yb_, -(hw_ - t_ / 2))
+        vbox("canvas", x1_ - t_, x1_, hw_ - t_, ya_, yb_)
+        vbox("canvas", x0_, x0_ + t_, hw_ - t_, ya_, yb_)
+
+    def bridge_cloth(b, x, y, deck_rect, top_rect):
+        # "canvas": {"deck": 張り出した床の囲いの高さ, "top": 海図室の屋根の床の囲いの高さ}（どちらも床の上面から。0.1m）。
+        # "awning": {"y": 上部構造の屋根からの高さ（上の面）, "x": (後ろ, 前)（艦橋の f の位置から）, "hw": 片幅}。厚さ0.1mの日よけの屋根（柱は詳細版）。書いた艦だけに効く
+        cv_ = b.get("canvas") or {}
+        if cv_.get("deck") and deck_rect:
+            canvas_ring(*deck_rect, deck_rect[3] + cv_["deck"])
+        if cv_.get("top") and top_rect:
+            vbox("barb", top_rect[0], top_rect[1], top_rect[2], top_rect[3] - 1.2, top_rect[3])      # 人が立つ床の板（詳細版と同じ位置。囲いが宙に浮かないように簡易版にも置く）
+            canvas_ring(*top_rect, top_rect[3] + cv_["top"])
+        # "frame": True なら布を張っていない枠だけ（八雲・浅間型・朝日の後ろ。1904〜05年の写真で、細い柱と横木だけが見える）。枠は詳細版に描き、簡易版には何も置かない
+        aw_ = b.get("awning")
+        if aw_ and not aw_.get("frame"):
+            vbox("canvas", x + aw_["x"][0], x + aw_["x"][1], aw_["hw"], y + aw_["y"] - 1, y + aw_["y"])
 
     # 艦橋（前: 司令塔・艦橋の床・海図室 / 後: 支えの箱・床）
     # 艦橋の床・羅針艦橋の床・階段の段の板は鉄（井内さん「船の甲板は木材張りだけど、艦橋は鉄だと思う。艦橋の屋根も鉄」）。
     # 木の板張りの役割 "deck" ではなく、塗った鉄の役割 "barb"（色は船体と同じ灰色）にする。18種類とも同じ決まり
     for b in defn["bridges"]:
+        # "as_fore": 後ろの艦橋を、前の艦橋と同じ造り（台・すき間・テラス・階段・海図室）で、前後を折り返して作る。中身は前の艦橋と同じ項目
+        # （三笠。井内さん「三笠の後部艦橋は、前部艦橋とテラス含めほぼ同じ形容で上部の船室が小型」）。書いた艦だけに効く
+        MIRROR[0] = None
+        if b["kind"] == "aft" and b.get("as_fore"):
+            MIRROR[0] = X(b["f"])
+            b = dict(b["as_fore"], kind="fore", f=b["f"])
         x, y = X(b["f"]), roof_at(defn, b["f"])
         dd, td = b.get("deck_dy", 24), b.get("top_dy", 42)   # 張り出した床の上面と、羅針艦橋の床（海図室の屋根）の、上部構造の屋根からの高さ
         if b["kind"] == "fore" and b.get("round"):
@@ -896,11 +1350,21 @@ def build(defn):
         if b["kind"] == "fore":
             # "dx": 司令塔・海図室・羅針艦橋を、マストより前へずらす量（三笠は写真と図で読んだ）。張り出した床はマストの後ろから海図室の前まで
             dx = b.get("dx", 0)
-            vcyl("sup", x + b.get("ct_x", 26 + dx), 0, b.get("ct_r", 18), y, y + 22)     # 司令塔。"ct_x": マストからの前後の位置
+            if not b.get("no_ct"):                         # "no_ct": 司令塔を作らない（折り返して作る後ろの艦橋）。書いた艦橋だけに効く
+                vcyl("sup", x + b.get("ct_x", 26 + dx), 0, b.get("ct_r", 18), y, y + 22)     # 司令塔。"ct_x": マストからの前後の位置
             # "deck_to": 張り出した床の前の端（マストからの距離）。"deck_t": 床の厚み。"house": 海図室の前後の範囲（マストからの距離）
             h0, h1 = b.get("house", (dx - 10, dx + 20))
             if b.get("deck_plan"):                         # 床の形を上から見た多角形で持つ艦（三笠: 部屋の前で少し前へ出て、左右へ廊下のように細く張り出す）
                 vpoly("barb", plan_full(x, b["deck_plan"]), y + dd - b.get("deck_t", 2), y + dd)
+                cvd_ = (b.get("canvas") or {}).get("deck")
+                if cvd_:                                   # 床の縁の布の囲い（"canvas" の "deck"）を、多角形の縁に沿って張る（春日・日進。模型の写真で、床の縁をぐるりと布が巻く）。
+                    pl_, ct_ = plan_full(x, b["deck_plan"]), []                                    # 厚みのない面を、表と裏の2枚で。書いた艦橋だけに効く
+                    mx_ = (lambda v: 2 * MIRROR[0] - v) if MIRROR[0] is not None else (lambda v: v)
+                    for (ax_, az_), (bx_, bz_) in zip(pl_, pl_[1:] + pl_[:1]):
+                        q0, q1 = [mx_(ax_), y + dd, az_], [mx_(bx_), y + dd, bz_]
+                        q2, q3 = [mx_(bx_), y + dd + cvd_, bz_], [mx_(ax_), y + dd + cvd_, az_]
+                        ct_ += q0 + q1 + q2 + q0 + q2 + q3 + q0 + q2 + q1 + q0 + q3 + q2
+                    PART_MESH.append(("canvas", "canvas", ct_))
             else:
                 vbox("barb", x + b.get("deck_from", -26), x + b.get("deck_to", 42 + dx), b.get("wing", 86), y + dd - b.get("deck_t", 2), y + dd)
             if b.get("base"):                              # 床の下の背の高い台（司令塔を含む構造）。"base": (前後の後ろ, 前, 片幅)（マストからの距離）
@@ -910,6 +1374,10 @@ def build(defn):
                     # "base_top": 台の上面の、上部構造の屋根からの高さ。根元（甲板）の平面形のまま、この高さまで1つの塊で立ち上げる（三笠。井内さん「根元の形のまま今の高さまで伸びるはず」）
                     btop = (y + b.get("base_top", 0)) if b.get("base_low") else y + dd - b.get("deck_t", 2)
                     vpoly("sup", base_wrap_plan(defn, b, x), deck_at(defn, b["f"]), btop)
+                    if b.get("base_deck"):                 # "base_deck": 台の上面に木の床（縁を0.4m残す。井内さんの敷島の模型の写真で、後ろの艦橋の台の壁の内側が木の床）。書いた艦橋だけに効く
+                        bp_ = base_wrap_plan(defn, b, x)
+                        bcx_ = (min(q[0] for q in bp_) + max(q[0] for q in bp_)) / 2
+                        vpoly("deck", [(px_ - (4 if px_ > bcx_ else -4), pz_ - (4 if pz_ > 0 else -4 if pz_ < 0 else 0)) for px_, pz_ in bp_], btop, btop + 1.2)
                     if b.get("base_hi"):                   # 台のいちばん前（砲塔のすぐ後ろ）だけ、もう1段高い箱。"base_hi": (前後の長さ, 屋根からの高さ, 片幅)
                         hd, hh, hw_ = b["base_hi"]
                         xf = max(px_ for px_, _ in base_wrap_plan(defn, b, x))
@@ -918,17 +1386,38 @@ def build(defn):
                         for px_, pz_ in b.get("posts", ()):     # 床を支える柱（マストからの前後, 片幅）
                             for sd in (1, -1):
                                 vcyl("sup", x + px_, sd * pz_, 1.6, deck_at(defn, b["f"]), y + dd - b.get("deck_t", 2))
+                elif b.get("base_top"):
+                    # 台は屋根から "base_top" の高さまで。その上は人が立てる空きで、床は台の四隅の柱で支える（朝日。1900年代の写真で、床の下に暗い空きと、その下の台）。書いた艦だけに効く
+                    vbox("sup", x + b0, x + b1, bw, y, y + b["base_top"])
+                    if b.get("base_posts_n"):              # "base_posts_n": 四隅の柱を、この角数の柱で作る（円で作ると三角形が増える）。書いた艦橋だけに効く
+                        posts("sup", [(px_, sd * (bw - 3)) for px_ in (x + b0 + 3, x + b1 - 3) for sd in (1, -1)], 1.4, y + b["base_top"], y + dd - b.get("deck_t", 2), b["base_posts_n"])
+                    else:
+                        for px_ in (x + b0 + 3, x + b1 - 3):
+                            for sd in (1, -1):
+                                vcyl("sup", px_, sd * (bw - 3), 1.4, y + b["base_top"], y + dd - b.get("deck_t", 2))
                 else:
                     vbox("sup", x + b0, x + b1, bw, y, y + dd - b.get("deck_t", 2))
-            if b.get("house_t"):                           # 上から見てT字の海図室: 前が広く後ろが狭い。"house_t": (前と後ろの境, 前の片幅, 後ろの片幅)（マストから）
+            if b.get("no_house"):                          # "no_house": テラスの上に部屋を作らない（富士の後ろの艦橋。井内さん「富士は後ろの艦橋に船室がないね」）。書いた艦橋だけに効く
+                pass
+            elif b.get("house_t"):                         # 上から見てT字の海図室: 前が広く後ろが狭い。"house_t": (前と後ろの境, 前の片幅, 後ろの片幅)（マストから）
                 sp_, fw_, rw_ = b["house_t"]
                 vbox("sup", x + h0, x + sp_, rw_, y + dd, y + td)
                 vbox("sup", x + sp_, x + h1, fw_, y + dd, y + td)
+                if b.get("house_step"):                    # "house_step": 部屋の後ろの細い所の屋根が、この高さだけ一段高い（富士の前の艦橋。井内さん「前側の艦橋の船室は天井に段差があるね」、
+                    vbox("sup", x + h0, x + sp_, rw_, y + td, y + td + b["house_step"])     # 模型の写真で、窓の並ぶ部屋の屋根の、マストの側に一段高い箱）。書いた艦橋だけに効く
+                    vbox("barb", x + h0, x + sp_, rw_, y + td + b["house_step"], y + td + b["house_step"] + 1.2)
             elif b.get("house_round"):                     # 前が半円の海図室（ナヴァリン。1902年の写真で、煙突の前の白い低い部屋の前の面が丸い）。"house_round": 片幅
                 hw_ = b["house_round"]
                 vpoly("sup", house_round_plan(x, h0, h1, hw_), y + dd, y + td)
             else:
                 vbox("sup", x + h0, x + h1, 22, y + dd, y + td)
+            if (b.get("canvas") or {}).get("top") and b.get("deck_plan") and not b.get("no_house"):
+                fl_ = b.get("floor", (-14, 46, 34))
+                bridge_cloth(b, x, y, None, (x + dx + fl_[0], x + dx + fl_[1], fl_[2], y + td + 1.2))
+            if (b.get("canvas") or b.get("awning")) and not b.get("deck_plan"):
+                fl_ = b.get("floor", (-14, 46, 34))
+                bridge_cloth(b, x, y, (x + b.get("deck_from", -26), x + b.get("deck_to", 42 + dx), b.get("wing", 86), y + dd),
+                             (x + dx + fl_[0], x + dx + fl_[1], fl_[2], y + td + 1.2))
         elif b.get("aft_plan"):
             # 後ろの艦橋を側面図の高さと前後で組む（八雲。Jane's 型の側面図）。"aft_plan": {"block": (後ろ, 前, 片幅, 上面の高さ), "house": (後ろ, 前, 片幅, 下の高さ, 上の高さ),
             #   "floor": (後ろ, 前, 片幅, 下の高さ, 上の高さ), "post": (前後, 半径, 下の高さ, 上の高さ)}。前後は艦橋の中心からの距離（+ が艦首）、高さは上部構造の屋根から
@@ -937,20 +1426,34 @@ def build(defn):
             hs_ = ap_["house"]; vbox("sup", x + hs_[0], x + hs_[1], hs_[2], y + hs_[3], y + hs_[4])
             fl_ = ap_["floor"]; vbox("barb", x + fl_[0], x + fl_[1], fl_[2], y + fl_[3], y + fl_[4])
             ps_ = ap_["post"]; vcyl("sup", x + ps_[0], 0, ps_[1], y + ps_[2], y + ps_[3])
+            if b.get("canvas") or b.get("awning"):
+                bridge_cloth(b, x, y, (x + fl_[0], x + fl_[1], fl_[2], y + fl_[4]), None)
         else:
             a0, a1 = x + b.get("deck_from", -46), x + b.get("deck_to", 14)
+            ad_ = b.get("aft_dy", 20)                      # "aft_dy": 後ろの艦橋の床の上面の、上部構造の屋根からの高さ。書いていない艦は 2.0m で、今までと同じ
             if b.get("open"):                              # 床の下が箱でなく、柱と腕木で支えた吹きさらし（三笠は1905年の写真）
                 w = b.get("wing", 60)
                 xe = max(a0 + 6, X(sup["rows"][0][0]) + 4) if b.get("deck_from") is not None else x - 40   # 柱は上部構造の屋根の上だけに立てる
-                for px, pz in ((xe, w * 0.55), (xe, -w * 0.55), (x + 8, w * 0.55), (x + 8, -w * 0.55)):
-                    vcyl("sup", px, pz, 2.5, y, y + 18)
+                # "aft_base": (後ろ, 前, 片幅, 上面の高さ)。床の下の、屋根から立ち上がる台（三笠。井内さん「後ろの艦橋も前側と同じように基部が立ち上がってから、デッキが浮いている」、
+                # 1905年の写真で艦尾側の端の下に屋根より高い塊）。台の上に来る柱は、台の上面から立てる。書いた艦だけに効く
+                ab_ = b.get("aft_base")
+                if ab_:
+                    vbox("sup", x + ab_[0], x + ab_[1], ab_[2], y, y + ab_[3])
+                pf_ = x + b.get("post_fwd", 8)             # "post_fwd": 前の組の柱の位置（マストからの距離）。床がマストより前へ長い艦（富士）。書いていない艦は 0.8m で、今までと同じ
+                for px, pz in ((xe, w * 0.55), (xe, -w * 0.55), (pf_, w * 0.55), (pf_, -w * 0.55)):
+                    on_ = ab_ and x + ab_[0] <= px <= x + ab_[1] and abs(pz) <= ab_[2]
+                    vcyl("sup", px, pz, 2.5, y + (ab_[3] if on_ else 0), y + ad_ - 2)
             else:
-                vbox("sup", x - 32, x + 2, 25, y, y + 18)
-            vbox("barb", a0, a1, b.get("wing", 60), y + 18, y + 20)
+                vbox("sup", x - 32, x + 2, 25, y, y + ad_ - 2)
+            vbox("barb", a0, a1, b.get("wing", 60), y + ad_ - 2, y + ad_)
             if b.get("house"):                             # 床の上の小さな部屋。"house": (後ろ, 前, 片幅)（マストからの距離）
                 q0, q1, qw = b["house"]
-                vbox("sup", x + q0, x + q1, qw, y + 20, y + 38)
+                vbox("sup", x + q0, x + q1, qw, y + ad_, y + ad_ + 18)
+            if b.get("canvas") or b.get("awning"):
+                hq_ = b.get("house")
+                bridge_cloth(b, x, y, (a0, a1, b.get("wing", 60), y + ad_), (x + hq_[0], x + hq_[1], hq_[2], y + ad_ + 18 + 1.2) if hq_ else None)
 
+    MIRROR[0] = None
     # 砲郭の副砲（1門ずつ別の部品 s00, s01, ... にして、ゲームで敵のほうへ向けられるようにする）
     for i, g in enumerate(defn["guns"]):
         y, zp = gun_mount(defn, g)
@@ -969,20 +1472,43 @@ def build(defn):
                 ytop = max(y + 11, defn["superstructure"]["top"] + 2)      # 写真では塔の上が上部構造の屋根の高さまで届き、平らな縁が付く
                 vcyl("barb", X(st_["f"]), zc, st_["r"], st_["y0"], ytop)
                 vcyl("barb", X(st_["f"]), zc, st_["r"] + 1.5, ytop - 2, ytop + 0.5)
+                if defn.get("stack_bowl"):                 # "stack_bowl": 2階建ての砲郭の底が、皿の形に丸くすぼまる深さ（浅間型・出雲型。1900年代の写真）。書いた艦だけに効く
+                    for q_ in range(3):
+                        posts("barb", [(X(st_["f"]), zc)], st_["r"] * math.sqrt(max(0.05, 1 - ((q_ + 0.5) / 3) ** 2)),
+                              st_["y0"] - defn["stack_bowl"] * (q_ + 1) / 3, st_["y0"] - defn["stack_bowl"] * q_ / 3, 12)
+                casemate_gaps(X(st_["f"]), zc, st_["r"], st_["y0"], ytop - 2, s, g, y)
+                dark_ring("hole", X(st_["f"]), zc, st_["r"] + 0.35, st_["y0"] + 11 - 3.4, st_["y0"] + 11 + 3.4, n=24, a0=s * math.radians(38), a1=s * math.radians(142))      # 下の階の砲門
+            elif g["deck"] == "main" and defn.get("casemate_ledge"):
+                # "casemate_ledge": (舷側から外へ出る量, 板の厚さ): 平らな舷側の砲郭で、床と天井の板が舷側から少し外へ出て、その間に丸い砲郭が見える
+                # （敷島。井内さん「舷側から少し上下の床と天井がはみ出て、その中に砲塔がある」、模型の写真）。書いた艦だけに効く
+                lo_, lt2_ = defn["casemate_ledge"]
+                wz_ = zp + 14
+                vcyl("barb", X(g["f"]), s * (zp - 1), 20, y - 11, y + 13)
+                casemate_gaps(X(g["f"]), s * (zp - 1), 20, y - 11, y + 13, s, g, y)
+                for ya_ in (y - 11 - lt2_, y + 13):
+                    vpoly("barb", [(X(g["f"]) - 27, s * (wz_ - 3)), (X(g["f"]) - 17, s * (wz_ + lo_)), (X(g["f"]) + 17, s * (wz_ + lo_)), (X(g["f"]) + 27, s * (wz_ - 3))], ya_, ya_ + lt2_)
             elif g["deck"] == "main":
-                vcyl("barb", X(g["f"]), s * (zp - (3 if ek in ("fore", "aft", "both") else 5 if ek == "port" else 0)), 20, y - 11, y + (13 if ek else 11))
-            elif defn.get("upper_mount") == "shield":
+                vcyl("barb", X(g["f"]), s * (zp - (3 if ek in ("fore", "aft", "both") else 5 if ek == "port" else 0)), g.get("cm_r", 20), y - 11, y + (13 if ek else 11))   # "cm_r": 砲郭の丸い壁の半径（船体の細い艦首・艦尾の砲。書いた砲だけに効く）
+                casemate_gaps(X(g["f"]), s * (zp - (3 if ek in ("fore", "aft", "both") else 5 if ek == "port" else 0)), g.get("cm_r", 20), y - 11, y + (13 if ek else 11), s, g, y)
+            elif g.get("mount", defn.get("upper_mount")) == "shield":     # 砲ごとの "mount": "shield" は、その砲だけ盾にする（浅間型・出雲型の中央の上甲板の砲）
                 vcyl("barb", X(g["f"]), s * (zp + 6), 9, y - 7, y + 7)
+                casemate_gaps(X(g["f"]), s * (zp + 6), 9, y - 7, y + 7, s, g, y, top=False)
+                gp_ = defn["superstructure"].get("gap")
+                if gp_ and gp_[0] < g["f"] < gp_[1]:        # 上部構造の切れ目（"gap"）の中の盾の砲は、上甲板に立つ台に載る
+                    posts("barb", [(X(g["f"]), s * (zp + 6))], 4, deck_at(defn, g["f"]), y - 7, 8)
             elif defn.get("upper_mount") == "port":
                 pass                                    # 上部構造の平らな壁に四角い砲門が開いているだけ（砲門は詳細版で描く）
             elif g.get("face"):
                 vcyl("barb", X(g["f"]), s * zp, 18, y - 11, min(y + 12, defn["superstructure"]["top"]))
+                casemate_gaps(X(g["f"]), s * zp, 18, y - 11, min(y + 12, defn["superstructure"]["top"]), s, g, y)
             else:
                 vcyl("barb", X(g["f"]), s * zp, 16, y - 11, y + 11)
+                casemate_gaps(X(g["f"]), s * zp, 16, y - 11, y + 11, s, g, y)
 
     # 短艇
-    for f, z in defn["boats"]:
-        y = roof_at(defn, f)
+    for f, z, *by_ in defn["boats"]:
+        # 3つ目の値: 短艇の底の高さ。書いた短艇は屋根の上ではなく、舷の外に吊る（z は中心線から短艇の中心まで。ニコライ1世）
+        y = by_[0] - 6 if by_ else roof_at(defn, f)
         for s in (-1, 1):
             x = X(f)
             vpoly("boat", [(x - 45, s * z), (x - 30, s * z - 11), (x + 28, s * z - 11), (x + 45, s * z),
@@ -990,10 +1516,16 @@ def build(defn):
 
 
 # ---------- 書き出し ----------
-ROLES = ["hull", "bottom", "deck", "sup", "barb", "fun", "cap", "mast", "gun", "boat", "turret", "crest", "rail", "glass", "vent", "light", "anchor"]
+# "canvas"（艦橋の布の囲いと日よけ）は最後に足した役割。使っていない艦の ships/*.js には書き出さない（roles_out）ので、前に作った艦のファイルは変わらない
+ROLES = ["hull", "bottom", "deck", "sup", "barb", "fun", "cap", "mast", "gun", "boat", "turret", "crest", "rail", "glass", "vent", "light", "anchor", "canvas", "hole"]
+
+
+def roles_out(used):
+    """書き出す役割の一覧。"canvas" を使っていない艦は、足す前と同じ17個にする"""
+    return ROLES                                         # 追加の直し18 から、どの艦も全部の役割を書き出す（"hole" を足したため）
 CADKIT_COLORS = {"hull": "#70757a", "bottom": "#7a2f28", "deck": "#b79a6c", "sup": "#7b8085", "barb": "#70757a",
-                 "fun": "#7b8085", "cap": "#5c6064", "mast": "#5a5148", "gun": "#3c3f42", "boat": "#e8e4d8", "turret": "#666b70", "crest": "#d9a520",
-                 "rail": "#5c6064", "glass": "#1a2228", "vent": "#7b8085", "light": "#d8d8d0", "anchor": "#1c1c1c"}
+                 "fun": "#7b8085", "cap": "#5c6064", "mast": "#5a5148", "gun": "#3c3f42", "boat": "#e8e4d8", "turret": "#666b70", "crest": "#d9a520", "hole": "#050506",
+                 "rail": "#5c6064", "glass": "#1a2228", "vent": "#7b8085", "light": "#d8d8d0", "anchor": "#1c1c1c", "canvas": "#8a8e91"}
 IS_TURRET, IS_GUN = re.compile(r"t\d\d"), re.compile(r"s\d\d")
 
 
@@ -1019,6 +1551,115 @@ def parse_obj(text):
     return [b for b in bodies if b[1]]
 
 
+# ---------- 暗いすき間と穴（追加の直し18。井内さん「造形物にメリハリがないので、砲塔の下部と基礎の間、大砲の仰角調整の穴、副砲の砲塔と船体の隙間、
+#            天井や基礎との隙間、マストなどに穴や影を足してください」）。どれも CAD の体ではなく、面のすぐ外に置く暗い面（役割 "hole"）で作る ----------
+def dark_band(label, pts, y0, y1, closed=True):
+    """折れ線 pts [(x, z), ...] に沿って立つ、暗い縦の帯（高さ y0〜y1）。"""
+    tris = []
+    n = len(pts)
+    for k in range(n if closed else n - 1):
+        (xa, za), (xb, zb) = pts[k], pts[(k + 1) % n]
+        tris += [xa, y0, za, xb, y0, zb, xb, y1, zb, xa, y0, za, xb, y1, zb, xa, y1, za]
+    PART_MESH.append((label, "hole", [round(v, 2) for v in tris]))
+
+
+def dark_ring(label, x, z, r, y0, y1, n=16, a0=0.0, a1=None, rz=None):
+    """中心 (x, z)・半径 r の円（rz を書けば小判形）に沿う暗い帯。a0〜a1（ラジアン。x の向きが0、z の向きが+90°）を書けば、その弧だけ。"""
+    full = a1 is None
+    a1 = 2 * math.pi if full else a1
+    m = n if full else max(2, round(n * abs(a1 - a0) / (2 * math.pi)))
+    pts = [(x + r * math.cos(a0 + (a1 - a0) * k / m), z + (rz or r) * math.sin(a0 + (a1 - a0) * k / m)) for k in range(m if full else m + 1)]
+    dark_band(label, pts, y0, y1, closed=full)
+
+
+def dark_disc(label, x, z, r, y, n=16, rz=None):
+    """上を向いた暗い円板（穴の口）。"""
+    tris = []
+    for k in range(n):
+        a, b = 2 * math.pi * k / n, 2 * math.pi * (k + 1) / n
+        tris += [x, y, z, x + r * math.cos(a), y, z + (rz or r) * math.sin(a), x + r * math.cos(b), y, z + (rz or r) * math.sin(b)]
+    PART_MESH.append((label, "hole", [round(v, 2) for v in tris]))
+
+
+def hood_shape(t, sp):
+    """砲塔の覆いの、足元の輪郭と前の面の位置。回る中心を原点、砲の向きを +u、左右を v とした座標。
+    戻り: (足元の輪郭 [(u, v), ...], front(yr, v) -> 前の面の u。yr は覆いの下の端0〜上の端1)"""
+    sh, h = t.get("shape"), sp["hood"]
+    sq = lambda a, b: math.sqrt(max(0.0, a * a - b * b))
+    if sh == "pear":
+        ph, pt = t["pear"]["hood"], t["pear"]["top"]
+        foot = [(ph[0] * math.cos(-math.pi / 2 + math.pi * k / 8), ph[0] * math.sin(-math.pi / 2 + math.pi * k / 8)) for k in range(9)] + [(-ph[1], ph[2]), (-ph[1], -ph[2])]
+        return foot, lambda yr, v: sq(ph[0], v) + (pt[0] * math.sqrt(max(0.0, 1 - (v / pt[3]) ** 2)) - sq(ph[0], v)) * yr
+    if sh == "facet":
+        r1 = h * 1.03
+        foot = [(r1 * math.cos(2 * math.pi * (k + 0.5) / 10), r1 * math.sin(2 * math.pi * (k + 0.5) / 10)) for k in range(10)]
+        return foot, lambda yr, v: (r1 - 9 * yr) * math.cos(math.pi / 10)
+    if sh in ("oval", "flat_front", "box"):
+        hw, xr = h * 0.8, -0.45 * h
+        od = t.get("oval_dims") if sh == "oval" else None
+        if od:
+            hw, xr = od[2], -(od[1] - hw if False else od[1] - od[2])
+        cut = hw * 0.3
+        fr = od[0] if od else 0.8 * h
+        rk = (0.0 if od else 0.3) if t.get("rake") is None else t["rake"]
+        n = 10
+        if sh in ("flat_front", "box"):
+            foot = [(fr - cut, hw), (fr, hw - cut), (fr, -(hw - cut)), (fr - cut, -hw)]
+        else:
+            foot = [(fr - hw + hw * math.cos(math.pi / 2 - math.pi * k / n), hw * math.sin(math.pi / 2 - math.pi * k / n)) for k in range(n + 1)]
+        if sh == "box":
+            xb = xr - hw
+            foot += [(xb + cut, -hw), (xb, -(hw - cut)), (xb, hw - cut), (xb + cut, hw)]
+        else:
+            foot += [(xr + hw * math.cos(-math.pi / 2 - math.pi * k / n), hw * math.sin(-math.pi / 2 - math.pi * k / n)) for k in range(n + 1)]
+        if sh == "oval":
+            return foot, lambda yr, v: fr - hw - rk * h * yr + sq(hw, v)
+        return foot, lambda yr, v: fr - rk * h * yr
+    foot = [(h * math.cos(2 * math.pi * k / 20), h * math.sin(2 * math.pi * k / 20)) for k in range(20)]
+    return foot, lambda yr, v: sq(h, v)
+
+
+def turret_gaps(label, t, sp, xc, zc, d, y0):
+    """砲塔の覆いの足元の暗い帯（覆いと台のあいだのすき間）と、砲身ごとの縦長の暗い穴（砲を上下に振るための穴）。砲塔といっしょに回る。
+    "slots"・"ports" を書いた砲塔は、穴がもうあるので足元の帯だけ。"""
+    foot, front = hood_shape(t, sp)
+    cu, cv = sum(u for u, _ in foot) / len(foot), sum(v for _, v in foot) / len(foot)
+    out = []
+    for u, v in foot:
+        du, dv = u - cu, v - cv
+        k = 1 + 0.35 / max(1.0, math.hypot(du, dv))
+        out.append((xc + d * (cu + du * k), zc + cv + dv * k))
+    dark_band(label, out, y0 - 0.2, y0 + 2.0)
+    if t.get("slots") or t.get("ports"):
+        return
+    hh = sp["hood_h"]
+    yax = y0 + hh * 0.55
+    ya, yb = max(y0 + 0.6, yax - sp["r"] - 2.6), y0 + hh - 1.5
+    if yb - yax < 5.2 or yax - ya < 5.2:                    # 低い覆いは、砲身と見分けが付かなくなる（ゲームは、軸から0.5m以内の三角形を砲身として上下に振る）ので、穴を足さない
+        return
+    sw = sp["r"] + 1.4
+    tris = []
+    for dz in ([0] if sp["barrels"] == 1 else [-sp["gap"], sp["gap"]]):
+        vs = [dz - sw + 2 * sw * k / 4 for k in range(5)]
+        for va, vb in zip(vs, vs[1:]):
+            q = [[xc + d * (front((yy - y0) / hh, vv) + 0.35), yy, zc + vv] for yy, vv in ((ya, va), (ya, vb), (yb, vb), (yb, va))]
+            tris += q[0] + q[1] + q[2] + q[0] + q[2] + q[3]
+    PART_MESH.append((label, "hole", [round(v, 2) for v in tris]))
+
+
+def casemate_gaps(x, z, r, y0, y1, s, g, yax, bottom=True, top=True):
+    """副砲の丸い砲郭（盾）の、床とのすき間・天井とのすき間の暗い帯と、砲身が出る横長の暗い砲門。動かない部品（砲身だけが回る）。
+    砲門は、その砲の射界（"arc"。艦首0°〜艦尾180°）の向きに開ける。"""
+    if bottom:
+        dark_ring("hole", x, z, r + 0.35, y0, y0 + 1.5)
+    if top:
+        dark_ring("hole", x, z, r + 0.35, y1 - 1.5, y1)
+    a0, a1 = [math.radians(v) for v in g.get("arc", (30, 150))]
+    a0, a1 = a0 + math.radians(8), a1 - math.radians(8)
+    if a1 > a0:
+        dark_ring("hole", x, z, r + 0.35, yax - 3.4, yax + 3.4, n=24, a0=s * a0, a1=s * a1)
+
+
 def key_of(name):
     """体の名前（"deck 24" や "deck_24"、合体した船体は "合体(上) 22"）から、部品の種類を取り出す。"""
     base = re.sub(r"[ _]\d+$", "", name.strip())
@@ -1042,10 +1683,18 @@ def base_wrap_plan(defn, b, x):
     L = defn["length"]
     b0, _, bw = b["base"]
     t = min((q for q in expand_turrets(defn) if q["z"] == 0 and q["dir"] * (q["f"] - b["f"]) > 0), key=lambda q: abs(q["f"] - b["f"]))
-    xt, R = -L / 2 + t["f"] * L, t["spec"]["barb"] + 2
-    xf = xt - t["dir"] * R                                 # 前の面（砲塔の台の円の後ろの端の0.2m後ろ）
+    xt, R, td_ = -L / 2 + t["f"] * L, t["spec"]["barb"] + 2, t["dir"]
+    if b.get("wrap_r"):                                    # "wrap_r": 台の前の面を、砲塔の回る中心からこの距離に置く（覆いの後ろの端が、台の円より外を回る艦。富士）。書いた艦橋だけに効く
+        R = b["wrap_r"]
+    if MIRROR[0] is not None:                              # 折り返して作る後ろの艦橋: 後ろの砲塔を、折り返した側（前）にある物として形を決める
+        xt, td_ = 2 * MIRROR[0] - xt, -td_
+    xf = xt - td_ * R                                      # 前の面（砲塔の台の円の後ろの端の0.2m後ろ）
+    if b.get("base_fixed"):
+        # "base_fixed": 台の前の面を、"base" の2つ目の値（マストからの距離）に置く。砲塔が遠い艦でも、台を砲塔の台まで伸ばさない
+        # （井内さん「艦橋の基部も、ミカサの前部と同じにしてください。今後ろの方が長かったりしている」）。砲塔のほうが近ければ、今までと同じ。書いた艦橋だけに効く
+        xf = td_ * min(td_ * xf, td_ * (x + td_ * b["base"][1]))
     cf = b.get("base_cut", 20)
-    half = [(x + b0, 0), (x + b0, bw), (xf - t["dir"] * cf, bw), (xf, bw - cf), (xf, 0)]
+    half = [(x + b0, 0), (x + b0, bw), (xf - td_ * cf, bw), (xf, bw - cf), (xf, 0)]
     return plan_full(0, half)
 
 
@@ -1072,6 +1721,8 @@ def bridge_of(defn):
     dm = round((-L / 2 + m["f"] * L - bx) * UNIT_M, 2)
     fl = b.get("floor", (-14, 46, 34))
     a0, a1, aw = fl[0] * UNIT_M, fl[1] * UNIT_M, fl[2] * UNIT_M
+    if b.get("house_step") and b.get("house_t"):            # 屋根に段差のある艦は、人が立てる範囲を段差の前（低い側）だけにする
+        a0 = max(a0, (b["house_t"][0] - b.get("dx", 0) + 3) * UNIT_M)
     # "area": 人が立てる床の範囲 [後ろの端, 前の端, 片側の幅]（基準の位置からの m）
     out = {"x": round(bx * UNIT_M, 2), "y": round((roof_at(defn, b["f"]) + b.get("top_dy", 42) + 1.2) * UNIT_M, 2), "mast": dm if a0 <= dm <= a1 else None,
            "area": [round(a0, 2), round(a1, 2), round(aw, 2)]}
@@ -1084,6 +1735,9 @@ def bridge_of(defn):
         dx_ = b.get("dx", 0)
         out["wings"] = {"y": round((roof_at(defn, b["f"]) + b.get("deck_dy", 24)) * UNIT_M, 2),
                         "rects": [[round((min(txs) - dx_) * UNIT_M, 2), round((max(txs) - dx_) * UNIT_M, 2), round(inner * UNIT_M, 2), round((tip - 5) * UNIT_M, 2)]]}
+        if b.get("wing_rects"):                            # "wing_rects": 人が立てる範囲を直に書く（翼が斜め後ろへ伸びる艦。春日・日進）。書いた艦橋だけに効く
+            out["wings"]["rects"] = [list(q) for q in b["wing_rects"]]
+            return out
         h1_ = (b.get("house") or (0, 0))[1]
         fx_ = max(a for a, _ in b["deck_plan"])
         if fx_ - h1_ >= 8:                                 # 海図室の前の廊下（部屋の前の壁からテラスの前の縁まで、0.8m 以上あれば人が立てる範囲に足す）
@@ -1148,7 +1802,7 @@ def export(ship_id, defn):
     for p in parts.values():          # m にして、小数2桁へ丸める
         p["pos"] = [round(v * UNIT_M, 2) for v in p["pos"]]
     model = {
-        "id": ship_id, "name": defn["name"], "roles": ROLES,
+        "id": ship_id, "name": defn["name"], "roles": roles_out({r_ for p_ in parts.values() for r_ in p_["role"]}),
         "length": round(L * UNIT_M, 1), "beam": round((bbox["z"][1] - bbox["z"][0]) * UNIT_M, 1), "kn": defn["kn"],
         "funnels": [{"x": round(X(fn["f"]) * UNIT_M, 2), "z": round(fn.get("z", 0) * UNIT_M, 2), "y": round(fn["top"] * UNIT_M, 2)} for fn in defn["funnels"]],
         # 砲の位置と撃てる向き。turrets は rest（射界の真ん中の向き）から左右へ arc 度、stow は撃たないときの向き。
@@ -1210,15 +1864,35 @@ def build_detail(defn):
     hf, fc, sup = HullForm(defn), defn.get("forecastle"), defn["superstructure"]
     S, rows = sup["top"], sup["rows"]
     lines, flags = [], []
-    seg = lambda a, b: lines.append([round(v, 1) for v in (*a, *b)])
+    def seg(a, b):
+        if MIRROR[0] is not None:
+            a, b = (2 * MIRROR[0] - a[0], a[1], a[2]), (2 * MIRROR[0] - b[0], b[1], b[2])
+        lines.append([round(v, 1) for v in (*a, *b)])
     frange = lambda a, b, step: [round(a + (b - a) * k / max(1, round((b - a) / step)), 4) for k in range(max(1, round((b - a) / step)) + 1)]
 
     # 手すり（甲板の縁に柱を立て、綱を2本渡す）
+    eo_ = [e for e in embrasures(defn, hf) if e.get("open")]      # 甲板まで開いた凹み（"emb_open"）。手すりを凹みの縁に沿わせる
+
+    # 甲板の縁に台（"sponson"）を張り出して立つ舷側の砲塔の所では、その甲板の縁の手すりを切る（書いた砲塔がある艦だけ）
+    rgap_ = [(X(t["f"]), t["spec"]["hood"] + 2, t["base"]) for t in expand_turrets(defn) if t.get("sponson") and t["z"] > 0]
+
     def rail(fs, y, inset=2.5):
         for sd in (1, -1):
             pts = [(X(f), sd * (hf.w(f, y) - inset)) for f in fs]
+            gaps_ = [(xg_, rg_) for xg_, rg_, yb_ in rgap_ if abs(yb_ - y) < 1]
+            pts = [q for q in pts if all(abs(q[0] - xg_) > rg_ for xg_, rg_ in gaps_)]
+            for e in eo_:
+                inn = e["inner"]
+                xa, xb = inn[0][0], inn[-1][0]
+                if not (pts[0][0] < xa and xb < pts[-1][0]):
+                    continue
+                wx_ = lambda x: hf.w((x + L / 2) / L, y)
+                path = [(xa - 0.2, sd * (wx_(xa) - inset))] + [(x, sd * (min(z, wx_(x)) - inset)) for x, z in inn] + [(xb + 0.2, sd * (wx_(xb) - inset))]
+                pts = [q for q in pts if q[0] < xa - 12] + path + [q for q in pts if q[0] > xb + 12]
             posts("rail", pts, 0.55, y, y + 10, 6)
             for a, b in zip(pts, pts[1:]):
+                if any(a[0] < xg_ < b[0] for xg_, _ in gaps_):
+                    continue
                 for h in (5, 10):
                     seg((a[0], y + h, a[1]), (b[0], y + h, b[1]))
     if fc:
@@ -1226,10 +1900,15 @@ def build_detail(defn):
         rail(frange(fc["from"] + 0.01, hf.f_top - 0.012, 0.03), fc["top"])
     else:
         rail(frange(hf.f_aft + 0.012, hf.f_deck - 0.012, 0.03), D)
+    ext_ = sup.get("ext", ())                             # 屋根の床の張り出し（"ext"）の所では、縁の手すりを切る（床が外へ続いているので）
     for sd in (1, -1):                                   # 上部構造の屋根の縁
         pts = [(X(f), sd * (hw - 2)) for f, hw in rows]
+        if ext_:
+            pts = [q for q in pts if not any(X(e[0]) + 0.5 < q[0] < X(e[1]) - 0.5 for e in ext_)]
         posts("rail", pts, 0.55, S, S + 10, 6)
         for a, b in zip(pts, pts[1:]):
+            if any(X(e[0]) - 0.5 <= a[0] and b[0] <= X(e[1]) + 0.5 for e in ext_):
+                continue
             for h in (5, 10):
                 seg((a[0], S + h, a[1]), (b[0], S + h, b[1]))
 
@@ -1258,22 +1937,44 @@ def build_detail(defn):
                     seg((a[0], e["y0"] + h, a[1]), (b[0], e["y0"] + h, b[1]))
     # 平らな舷側の四角い砲門（凹みのない艦）。砲のまわりに暗い四角を置く
     for g in defn["guns"]:
-        if emb_kind(defn, g) == "port":
+        if emb_kind(defn, g) == "port" and defn.get("casemate_ledge"):
+            pass                                        # 砲郭が舷側から丸く出ているので、暗い四角は置かない
+        elif emb_kind(defn, g) == "port":
             gy, zp = gun_mount(defn, g)
             boxes("glass", [(X(g["f"]) - 7, X(g["f"]) + 7, sd * (zp + 14.2), sd * (zp + 15.6)) for sd in (1, -1)], gy - 6, gy + 6)
         elif g["deck"] == "upper" and defn.get("upper_mount") == "port":
             gy, zp = gun_mount(defn, g)
             boxes("glass", [(X(g["f"]) - 6, X(g["f"]) + 6, sd * (zp + 9.4), sd * (zp + 10.7)) for sd in (1, -1)], gy - 7, gy + 7)
 
+    # 上部構造の屋根の低い所（"well"）の縁の手すり（線だけ。左右の縁に2本）
+    wl_ = sup.get("well")
+    if wl_:
+        for sd in (1, -1):
+            for h in (5.6, 9.6):
+                seg((X(wl_[0]), S + h, sd * wl_[2]), (X(wl_[1]), S + h, sd * wl_[2]))
+            for f in frange(wl_[0], wl_[1], 0.03):
+                seg((X(f), S, sd * wl_[2]), (X(f), S + 9.6, sd * wl_[2]))
+
     # 煙突のまわり: 通風筒（曲がった吸い込み口を前へ向ける）と、煙突に沿う蒸気の管
     for fn in defn["funnels"]:
-        x, z, r, top, y0 = X(fn["f"]), fn.get("z", 0), fn["r"], fn["top"], roof_at(defn, fn["f"])
+        x, z, r, top, y0 = X(fn["f"]), fn.get("z", 0), fn["r"], fn["top"], floor_at(defn, fn["f"], fn.get("z", 0))
         rz_ = fn.get("rz", r)
+        if defn.get("funnel_cap_h"):                      # 煙突の先の黒い帯のすぐ下の、外へ出た縁の輪（日本の艦。1905年の三笠と春日の写真）
+            posts("fun", [(x, z)], fn.get("r2", r) + 3.2, top - defn["funnel_cap_h"] - 1.6, top - defn["funnel_cap_h"], 20)
         vp = [(x + dx, z + sz * (rz_ + 9)) for dx in (-r - 13, r + 13) for sz in (1, -1)]
         posts("vent", vp, 3.2, y0, y0 + 22)
         for vx, vz in vp:
             hx("vent", vx - 1.5, vx + 7, y0 + 24, vz, 4.6)
-        posts("fun", [(x + r + 1.6, z), (x - r - 1.6, z)], 1.5, y0 + 14, top - 3)
+        if not fn.get("pipe_band"):                       # 煙突から離した管（"pipes" と "pipe_band"）を持つ煙突には、煙突に沿う細い管を足さない
+            # 煙突に沿う細い管も、煙突と同じ高さで塗り分ける（井内さん「煙突の横の配管も高さで黄色、黒に塗り分けてください」）
+            fch_ = defn.get("funnel_cap_h")
+            ybd_ = round(top - fch_, 1) if fch_ else round(top - defn.get("funnel_band", 0.2) * (top - (y0 + fn.get("base", (7, 14))[1])))
+            if fn.get("step"):
+                ybd_ = fn["step"] if fn.get("band_at_step") else max(ybd_, fn["step"] + 10)
+            ybd_ = min(ybd_, top - 3)
+            posts("fun", [(x + r + 1.6, z), (x - r - 1.6, z)], 1.5, y0 + 14, ybd_)
+            if top - 3 > ybd_:
+                posts("cap", [(x + r + 1.6, z), (x - r - 1.6, z)], 1.6, ybd_, top - 3)
         for sx in (1, -1):                                # 煙突を支える綱
             for sz in (1, -1):
                 seg((x + sx * r * 0.7, y0 + (top - y0) * 0.72, z + sz * rz_ * 0.7), (x + sx * (r + 40), y0 + 1, z + sz * (rz_ + 26)))
@@ -1294,13 +1995,16 @@ def build_detail(defn):
     for k in range(up):
         f = f0 + (f1 - f0) * (k + 0.5) / up
         hw = sup_width(defn, f)
-        posts("gun", [(X(f), sd * (hw - 8)) for sd in (1, -1)], 2.0, S, S + 7)
+        gp_ = defn["superstructure"].get("gap")
+        Sg = S if not (gp_ and gp_[0] < f < gp_[1]) else deck_at(defn, f) + defn["superstructure"].get("bulwark", 0)      # 上部構造の切れ目の中の小口径砲は、屋根の高さではなく、舷の壁の上（壁が無ければ上甲板）に立てる
+        posts("gun", [(X(f), sd * (hw - 8)) for sd in (1, -1)], 2.0, Sg, Sg + 7)
         for sd in (1, -1):
-            hz("gun", X(f), S + 8.5, sd * (hw - 12), sd * (hw + 13), 1.0)
-            boxes("gun", [(X(f) - 4, X(f) + 4, sd * (hw - 5.5), sd * (hw - 4.5))], S + 4, S + 13)       # 盾
+            hz("gun", X(f), Sg + 8.5, sd * (hw - 12), sd * (hw + 13), 1.0)
+            boxes("gun", [(X(f) - 4, X(f) + 4, sd * (hw - 5.5), sd * (hw - 4.5))], Sg + 4, Sg + 13)       # 盾
     lo = max(0, n // 2 - up)
-    for k in range(lo):
-        f = (0.11 + 0.035 * (k // 2)) if k % 2 == 0 else (0.89 - 0.035 * (k // 2))
+    lhf_ = defn.get("light_hull_f")                       # "light_hull_f": 船体の砲門の小口径砲の前後の位置（片舷の分）。舷側の凹みを避けて置く艦（ニコライ1世）。書いた艦だけに効く
+    for k in range(len(lhf_) if lhf_ else lo):
+        f = lhf_[k] if lhf_ else (0.11 + 0.035 * (k // 2)) if k % 2 == 0 else (0.89 - 0.035 * (k // 2))
         y = (fc["top"] if fc and f > fc["from"] else D) - 22
         if y < 10 or f > hf.stem(y) - 0.04:
             continue
@@ -1311,7 +2015,14 @@ def build_detail(defn):
 
     # 艦橋: 窓の帯、張り出しを支える柱、探照灯
     for b in defn["bridges"]:
+        # "as_fore": 後ろの艦橋を、前の艦橋と同じ造り（台・すき間・テラス・階段・海図室）で、前後を折り返して作る。中身は前の艦橋と同じ項目
+        # （三笠。井内さん「三笠の後部艦橋は、前部艦橋とテラス含めほぼ同じ形容で上部の船室が小型」）。書いた艦だけに効く
+        MIRROR[0] = None
+        if b["kind"] == "aft" and b.get("as_fore"):
+            MIRROR[0] = X(b["f"])
+            b = dict(b["as_fore"], kind="fore", f=b["f"])
         x, y, wing = X(b["f"]), roof_at(defn, b["f"]), b.get("wing", 86 if b["kind"] == "fore" else 60)
+        mx0_ = x                                           # 艦橋の f の位置（dx でずらす前）
         dd, td = b.get("deck_dy", 24), b.get("top_dy", 42)
         if b["kind"] == "fore" and b.get("round"):
             rd_, cx_ = b["round"], x + b.get("dx", 0)
@@ -1319,6 +2030,12 @@ def build_detail(defn):
             deck_y = y + dd
             # 海図室の窓（円の壁に沿って、細い縦長の暗い板）
             nwin_ = rd_.get("windows", 12)
+            if rd_.get("glass_band"):
+                # "glass_band": 円い海図室の壁を、ぐるりと続くガラスにする（ニコライ1世。井内さん「艦橋の丸いところは全部ガラスみたい」、井内さんの参考の模型の写真で、丸い部屋の壁に窓が切れ目なく並ぶ）。
+                # 部屋より0.03m外にガラスの筒と、窓の桟の細い柱。書いた艦だけに効く
+                nwin_ = 0
+                vcyl("glass", cx_, 0, hr_ + 0.3, deck_y + 7, deck_y + (td - dd) - 2)
+                posts("sup", [(cx_ + (hr_ + 0.4) * math.cos(2 * math.pi * k / 16), (hr_ + 0.4) * math.sin(2 * math.pi * k / 16)) for k in range(16)], 0.45, deck_y + 7, deck_y + (td - dd) - 2, 4)
             for k in range(nwin_):
                 a_ = 2 * math.pi * (k + 0.5) / nwin_
                 wx_, wz_ = cx_ + (hr_ + 0.3) * math.cos(a_), (hr_ + 0.3) * math.sin(a_)
@@ -1382,12 +2099,23 @@ def build_detail(defn):
             dx = b.get("dx", 0)
             nw = b.get("windows")
             h0, h1 = b.get("house", (dx - 10, dx + 20))
-            if b.get("house_round"):                       # 前が半円の海図室の窓: 半円の面と左右の平らな面に、四角い窓を並べる
+            if b.get("no_house"):
+                pass
+            elif b.get("house_round"):                     # 前が半円の海図室の窓: 半円の面と左右の平らな面に、四角い窓を並べる
                 hw_ = b["house_round"]
                 xc_ = x + h1 - hw_
                 wins_ = [(xc_ + (hw_ + 0.2) * math.sin(math.pi * k / 8), (hw_ + 0.2) * math.cos(math.pi * k / 8)) for k in range(1, 8)]
                 wins_ += [(x + h0 + (xc_ - x - h0) * q, sd * (hw_ + 0.2)) for q in (0.3, 0.75) for sd in (1, -1)]
-                boxes("glass", [(wx - 1.2, wx + 1.2, wz - 1.2, wz + 1.2) for wx, wz in wins_], y + td - 10, y + td - 4)
+                if b.get("glass_band"):
+                    # "glass_band": 半円の面と左右の面を、ぐるりと続くガラスにする（ボロジノ級。井内さん「艦橋の丸いところは全部ガラスみたい」、
+                    # 1904年のアレクサンドル3世の写真で、丸い部屋の壁は細い柱だけで、中の人が見える）。部屋より0.03m外に、同じ形のガラスの帯と、窓の桟の細い柱。書いた艦だけに効く
+                    ga_, gb_ = y + dd + 9, y + td - 2.5
+                    vpoly("glass", house_round_plan(x, h0 + 1, h1 + 0.3, hw_ + 0.3), ga_, gb_)
+                    mul_ = [(xc_ + (hw_ + 0.4) * math.sin(math.pi * k / 12), (hw_ + 0.4) * math.cos(math.pi * k / 12)) for k in range(13)]
+                    mul_ += [(x + h0 + (xc_ - x - h0) * q, sd * (hw_ + 0.4)) for q in (0.05, 0.36, 0.68) for sd in (1, -1)]
+                    posts("sup", mul_, 0.45, ga_, gb_, 4)
+                else:
+                    boxes("glass", [(wx - 1.2, wx + 1.2, wz - 1.2, wz + 1.2) for wx, wz in wins_], y + td - 10, y + td - 4)
             elif nw:                                         # 海図室の側面の窓（写真で数えた数）。前の面にも3つ
                 step = (h1 - h0) / nw
                 ht_ = b.get("house_t")
@@ -1401,12 +2129,13 @@ def build_detail(defn):
                 # 床の縁の手すり（多角形の縁に沿って）、先端の探照灯、台の壁から出る短い斜めの腕木、台の壁の小窓
                 pl = plan_full(x, b["deck_plan"])
                 ring = pl + [pl[0]]
-                posts("rail", pl, 0.5, deck_y, deck_y + 9, 6)
-                for a, c in zip(ring, ring[1:]):
-                    if abs(a[1]) < 1 and abs(c[1]) < 1:
-                        continue
-                    for h in (4.5, 9):
-                        seg((a[0], deck_y + h, a[1]), (c[0], deck_y + h, c[1]))
+                if not (b.get("canvas") or {}).get("deck"):            # 縁に布の囲いを張った床は、手すりを描かない
+                    posts("rail", pl, 0.5, deck_y, deck_y + 9, 6)
+                    for a, c in zip(ring, ring[1:]):
+                        if abs(a[1]) < 1 and abs(c[1]) < 1:
+                            continue
+                        for h in (4.5, 9):
+                            seg((a[0], deck_y + h, a[1]), (c[0], deck_y + h, c[1]))
                 tip = max(pz for _, pz in b["deck_plan"])
                 txs = [a for a, c in b["deck_plan"] if c == tip]
                 lx = x + sum(txs) / len(txs)
@@ -1442,10 +2171,10 @@ def build_detail(defn):
                     for sd in (1, -1):
                         posts("vent", [(x - 2, sd * zz)], 2.6, deck_y - b.get("deck_t", 2), deck_y + 14, 8)
                         hx("vent", x - 2, x + 4, deck_y + 15, sd * zz, 3.6, 10)
-            if b.get("screen"):                            # 床の縁に巻いた布（防護の覆い）。手すりの高さまでの白い帯
+            if b.get("screen"):                            # 床の縁に巻いた布（防護の覆い）。手すりの高さまでの帯。役割は "canvas"（前は白い "boat"。1905年のシソイの写真に白い帯は見えない）
                 for sd in (1, -1):
-                    boxes("boat", [(x0, x1, sd * (wing - 0.6), sd * (wing + 0.2))], deck_y, deck_y + 9)
-                boxes("boat", [(x1 - 0.2, x1 + 0.6, -wing, wing), (x0 - 0.6, x0 + 0.2, -wing, wing)], deck_y, deck_y + 9)
+                    boxes("canvas", [(x0, x1, sd * (wing - 0.6), sd * (wing + 0.2))], deck_y, deck_y + 9)
+                boxes("canvas", [(x1 - 0.2, x1 + 0.6, -wing, wing), (x0 - 0.6, x0 + 0.2, -wing, wing)], deck_y, deck_y + 9)
             nbr = b.get("brackets", 0)
             if nbr:                                        # 床の下の斜めの支え（腕木）。床の縁から、下の上部構造の屋根の縁へ
                 for k in range(nbr):
@@ -1456,7 +2185,7 @@ def build_detail(defn):
             mx = x
             x = x + dx                                     # ここから下の羅針艦橋の物は、海図室といっしょにずらす
         else:
-            deck_y, x0, x1 = y + 20, x + b.get("deck_from", -46), x + b.get("deck_to", 14)
+            deck_y, x0, x1 = y + b.get("aft_dy", 20), x + b.get("deck_from", -46), x + b.get("deck_to", 14)
             if b.get("aft_plan"):                          # 側面図で組んだ後ろの艦橋: 手すり・探照灯・床の下の柱を、その台の高さと範囲に合わせる（合わせないと、前の高さのまま箱の上に残る）
                 fl_ = b["aft_plan"]["floor"]
                 deck_y, x0, x1, wing = y + fl_[4], x + fl_[0], x + fl_[1], fl_[2]
@@ -1483,7 +2212,11 @@ def build_detail(defn):
             # 手すり、羅針儀（釣床でぐるりと巻いて守ってある）、測距儀を置く（三笠は「三笠艦橋の図」に描かれた物。ほかの艦も同じ決まりで置いた）
             fl = b.get("floor", (-14, 46, 34))              # 羅針艦橋の床（海図室の屋根）の前後の範囲と片幅（bridge_of の位置から）
             py, px0, px1, phw = y + td, x + fl[0], x + fl[1], fl[2]
-            if b.get("house_t"):
+            if b.get("no_house"):
+                pass
+            elif (b.get("canvas") or {}).get("top") and b.get("deck_plan"):
+                pass                                       # 屋根の床の板は、布の囲いと一緒に簡易版で作ってある
+            elif b.get("house_t"):
                 # T字の海図室の屋根（羅針艦橋）: 床の板と手すりを T字の縁に沿わせる。立てる範囲（floor）はその中の長方形
                 h0_, h1_ = b["house"]
                 sp_, fw_, rw_ = b["house_t"]
@@ -1498,7 +2231,7 @@ def build_detail(defn):
             if b.get("rim") and not b.get("house_t"):                               # 海図室の屋根の縁の張り出し（厚い縁）
                 boxes("sup", [(px0 - 1.5, px1 + 1.5, phw - 1, phw + 1.5), (px0 - 1.5, px1 + 1.5, -phw - 1.5, -phw + 1),
                               (px0 - 1.5, px0 + 1, -phw, phw), (px1 - 1, px1 + 1.5, -phw, phw)], py - 2.5, py + 1.2)
-            if not b.get("house_t"):
+            if not b.get("house_t") and not b.get("no_house"):
                 posts("rail", [(xx, sd * (phw - 2)) for xx in (px0 + 2, px1 - 2) for sd in (1, -1)], 1.1, y + dd, py, 6)
                 pr = [(px0, -phw), (px1, -phw), (px1, phw), (px0, phw), (px0, -phw)]
                 posts("rail", pr[:4] + [(px1, 0), ((px0 + px1) / 2, -phw), ((px0 + px1) / 2, phw)], 0.5, py + 1.2, py + 10.5, 6)
@@ -1528,13 +2261,24 @@ def build_detail(defn):
                             boxes("barb", [(xs_ - 5, xs_ + 5, zs_ - 1.6, zs_ + 1.6)], ys_ - 0.4, ys_ + 0.4)
                         else:
                             boxes("barb", [(xs_ - 1.6, xs_ + 1.6, sd * (sz_ - 5), sd * (sz_ + 5))], ys_ - 0.4, ys_ + 0.4)
-            cx_, rx_ = px1 - 11, px1 - 17                  # 羅針儀と測距儀は、床の前の端から決まった距離に置く
-            posts("anchor", [(cx_, -7)], 1.6, py + 1.2, py + 11, 8)                         # 羅針儀の台
-            posts("boat", [(cx_, -7)], 4.2, py + 2.2, py + 9.5, 10)                         # まわりに巻いた釣床
-            posts("anchor", [(rx_, 9)], 1.0, py + 1.2, py + 14, 6)                          # 測距儀の台
-            hz("anchor", rx_, py + 14.5, 1.5, 16.5, 1.2)                                    # 測距儀（横向きの筒）
-            for zz in (-27, -23):                                                             # 後ろの端の梯子
-                seg((px0, py + 1, zz), (px0 - 12, y + dd, zz))
+            if not b.get("no_instruments"):                # "no_instruments": 羅針儀・測距儀・後ろの梯子を置かない（折り返して作る後ろの艦橋の小さい部屋）。書いた艦橋だけに効く
+                cx_, rx_ = px1 - 11, px1 - 17                  # 羅針儀と測距儀は、床の前の端から決まった距離に置く
+                if b.get("house_step"):                        # 屋根に段差のある艦は、測距儀を段差の前の低い床に置く
+                    rx_ = px1 - 13
+                posts("anchor", [(cx_, -7)], 1.6, py + 1.2, py + 11, 8)                         # 羅針儀の台
+                posts("boat", [(cx_, -7)], 4.2, py + 2.2, py + 9.5, 10)                         # まわりに巻いた釣床
+                posts("anchor", [(rx_, 9)], 1.0, py + 1.2, py + 14, 6)                          # 測距儀の台
+                hz("anchor", rx_, py + 14.5, 1.5, 16.5, 1.2)                                    # 測距儀（横向きの筒）
+                for zz in (-27, -23):                                                             # 後ろの端の梯子
+                    seg((px0, py + 1, zz), (px0 - 12, y + dd, zz))
+        aw_ = b.get("awning")
+        if aw_:                                            # 日よけの細い柱4本（屋根は簡易版）。"from": 柱の下の端の、上部構造の屋根からの高さ（既定は前が羅針艦橋の床、後ろが艦橋の床）
+            ab_ = y + aw_.get("from", (td + 1.2) if b["kind"] == "fore" else b.get("aft_dy", 20))
+            posts("rail", [(mx0_ + xx, sd * (aw_["hw"] - 1)) for xx in (aw_["x"][0] + 1, aw_["x"][1] - 1) for sd in (1, -1)], 0.5, ab_, y + aw_["y"] - 1, 6)
+            if aw_.get("frame"):                           # 布のない枠: 柱の先を結ぶ横木と、まん中の棟木
+                fa_, fb_, fw_, fy_ = mx0_ + aw_["x"][0] + 1, mx0_ + aw_["x"][1] - 1, aw_["hw"] - 1, y + aw_["y"] - 1
+                for a, c in (((fa_, -fw_), (fb_, -fw_)), ((fa_, fw_), (fb_, fw_)), ((fa_, -fw_), (fa_, fw_)), ((fb_, -fw_), (fb_, fw_)), ((fa_, 0), (fb_, 0)), (((fa_ + fb_) / 2, -fw_), ((fa_ + fb_) / 2, fw_))):
+                    seg((a[0], fy_, a[1]), (c[0], fy_, c[1]))
         if b.get("deck_plan"):
             continue                                       # 床の形を多角形で持つ艦は、手すりと探照灯を上で付けた
         if deck_y - 2 > y + 1:                             # 床が屋根に直に載る艦（ナヴァリン）は、床の下の柱を立てない
@@ -1553,6 +2297,7 @@ def build_detail(defn):
                 posts("light", [(lx, lz)], 1.6, deck_y, deck_y + 7)
                 hx("light", lx - 3.5, lx + 3.5, deck_y + 10.5, lz, 4.2, 10)
 
+    MIRROR[0] = None
     # 見張り台の上り口へ届くはしご（床の穴の真下から、下の柱に沿って4m。縦の2本と横木）
     for m in defn["masts"]:
         ms_ = mast_spec(defn, m)
@@ -1567,7 +2312,22 @@ def build_detail(defn):
                 seg((hx_, ty - 4 * k, -1.8), (hx_, ty - 4 * k, 1.8))
 
     # 短艇の吊り柱
-    for f, z in defn["boats"]:
+    for f, z, *by_ in defn["boats"]:
+        if by_:
+            # 舷の外に吊った短艇の、曲がった吊り柱（ニコライ1世。井内さん「舷側外側にボートを釣るための装置が曲線で構成されている」、1906年の真横の写真で、舷側の下のほうから
+            # 立ち上がって頭が外へ曲がる太い柱）。舷側に沿って立ち、上で外へ曲がって、頭が短艇の真上に来る。"davit_top": 頭の高さ
+            tp_ = defn.get("davit_top", 114)
+            for sd in (1, -1):
+                for dx in (-36, 36):
+                    fd_ = f + dx / L
+                    dk_ = deck_at(defn, fd_)               # その位置の甲板の縁（一段高い前甲板があれば、その高さ）から立てる
+                    zh_ = hf.w(fd_, dk_) + 1.6
+                    pts_ = [(X(f) + dx, dk_ - 22, sd * (hf.w(fd_, dk_ - 22) + 1.2)), (X(f) + dx, tp_ - 32, sd * zh_), (X(f) + dx, tp_ - 15, sd * (zh_ + 2.5)),
+                            (X(f) + dx, tp_ - 5, sd * (zh_ + 7)), (X(f) + dx, tp_, sd * z)]
+                    for a_, b_ in zip(pts_, pts_[1:]):
+                        rod_mesh("sup", a_, b_, 2.3, 6)
+                    seg(pts_[-1], (X(f) + dx, by_[0] + 9, sd * z))
+            continue
         y = roof_at(defn, f)
         for sd in (1, -1):
             for dx in (-30, 30):
@@ -1616,6 +2376,8 @@ def build_detail(defn):
     # 艦首: 錨、錨鎖、巻き上げ機、旗竿。艦尾: 軍艦旗の旗竿
     top = fc["top"] if fc else D
     fa, ya = hf.f_top - 0.05, top - 14
+    if defn.get("anchor_at"):                              # "anchor_at": (前後の位置 f, 高さ)。錨を置く位置（艦首の砲の凹みと重なる艦。ニコライ1世）。書いた艦だけに効く
+        fa, ya = defn["anchor_at"]
     wa = hf.w(fa, ya)
     posts("sup", [(X(hf.f_top - 0.085), 0)], 5.5, top, top + 7, 10)
     for sd in (1, -1):
@@ -1704,6 +2466,18 @@ def build_detail(defn):
         xc, y1 = X(t["f"]), t["base"] + (sp.get("barb_h", 11) if sp["barb"] else 0) + sp["hood_h"]
         posts("turret", [(xc + t["dir"] * sp["hood"] * 0.35, t["z"] + dz) for dz in (-sp["hood"] * 0.45, 0, sp["hood"] * 0.45)], 3.2, y1, y1 + 3.5)
 
+    # "side_brackets": {"f0", "f1", "n", "drop"}: 甲板の縁の下に、舷側に沿って並ぶ縦の支え（上が広い三角の腕木）。ニコライ1世（1891年と1906年の写真で、短艇の下の舷側に
+    # 縦の支えが等間隔に並び、影で舷側が段々に見える。井内さん「舷側がギザギザになっていて」）。詳細版だけ。書いた艦だけに効く
+    sb_ = defn.get("side_brackets")
+    if sb_:
+        for k in range(sb_["n"]):
+            f = sb_["f0"] + (sb_["f1"] - sb_["f0"]) * k / (sb_["n"] - 1)
+            yd = deck_at(defn, f)
+            for sd in (1, -1):
+                w_ = hf.w(f, yd - 4)
+                boxes("barb", [(X(f) - 1.2, X(f) + 1.2, sd * (w_ - 1), sd * (w_ + 2.2))], yd - sb_.get("drop", 24), yd - 1)
+                boxes("barb", [(X(f) - 1.6, X(f) + 1.6, sd * (w_ - 1), sd * (w_ + 5))], yd - 8, yd - 1)
+
     # 水雷防御網（船体の側面に沿う網の棚と、網を張り出すための棒）
     if defn.get("nets"):
         fs = frange(0.15, 0.85, 0.035)
@@ -1721,7 +2495,8 @@ def build_detail(defn):
 
     # 通風筒（甲板の上の、曲がった吸い込み口の筒）。写真では位置が読めないので、上部構造の前後の甲板の両側に決まりで並べる
     vents = []
-    for f in [rows[0][0] - 0.05, rows[0][0] - 0.10] + [rows[-1][0] + 0.05, rows[-1][0] + 0.10]:
+    # "deck_vents_f": 甲板の通風筒の前後の位置を書く艦（上部構造の端を動かしても、通風筒を元の位置に残す。三笠・敷島）。書いた艦だけに効く
+    for f in defn.get("deck_vents_f", [rows[0][0] - 0.05, rows[0][0] - 0.10] + [rows[-1][0] + 0.05, rows[-1][0] + 0.10]):
         yv = deck_at(defn, f)
         if hf.f_aft + 0.03 < f < hf.f_top - 0.04:
             for sd in (1, -1):
@@ -1732,12 +2507,32 @@ def build_detail(defn):
         hx("vent", vx - 3.5, vx + 4.5, yb + 13, vz, 3.6, 8)
 
     # 短艇の台（短艇の下に置く木の受け台。短艇の位置は ship_defs.py の "boats"。数は資料にない）
-    for f, z in defn["boats"]:
+    for f, z, *by_ in defn["boats"]:
+        if by_:                                            # 舷の外に吊った短艇には、受け台を置かない
+            continue
         yb = roof_at(defn, f)
         boxes("rail", [(X(f) + dx - 2, X(f) + dx + 2, sd * z - 8, sd * z + 8) for dx in (-26, 0, 26) for sd in (1, -1)], yb, yb + 6)
 
     # マストの見張り台の探照灯（見張り台の縁に、前へ向けた円筒）
     for m in defn["masts"]:
+        spq_ = mast_spec(defn, m)
+        for pf in spq_["platforms"]:                       # 薄い台: 縁の手すり（"rail": False で省く）と、載せる探照灯（"light": 数）
+            py_, pr_, pdx_ = pf["y"], pf["r"], pf.get("dx", 0)
+            xq_ = X(m["f"]) + pole_dx(spq_, py_) + pdx_
+            if pf.get("rail", True):
+                rp_ = [(xq_ + (pr_ - 0.6) * math.cos(2 * math.pi * k / 8), (pr_ - 0.6) * math.sin(2 * math.pi * k / 8)) for k in range(8)]
+                posts("rail", rp_, 0.4, py_, py_ + 9, 5)
+                for a, c in zip(rp_, rp_[1:] + rp_[:1]):
+                    for h in (4.5, 9):
+                        seg((a[0], py_ + h, a[1]), (c[0], py_ + h, c[1]))
+            nl_ = pf.get("light", 0)
+            lr_, ll_ = min(3.4, pr_ * 0.3), min(8, pr_ * 0.6)
+            for k in range(nl_):
+                lx_, lz_ = (xq_ + (pr_ * 0.35 if pdx_ >= 0 else -pr_ * 0.35), 0) if nl_ == 1 else (xq_, (1 if k == 0 else -1) * pr_ * 0.5) if nl_ == 2 else (xq_ + pr_ * 0.5 * math.cos(2 * math.pi * k / nl_), pr_ * 0.5 * math.sin(2 * math.pi * k / nl_))
+                posts("light", [(lx_, lz_)], 1.2, py_, py_ + 3)
+                hx("light", lx_ - ll_ / 2, lx_ + ll_ / 2, py_ + 3 + lr_, lz_, lr_, 10)
+        if not spq_["tops"]:                               # 見張り台なしのマスト（"tops": []）
+            continue
         ty_, tr_, th_ = mast_spec(defn, m)["tops"][0]
         xm = X(m["f"]) + tub_dx(mast_spec(defn, m), ty_)
         # 探照灯は桶の壁の上（床の上面＋壁の高さ）に載せ、筒の中心を桶の縁の真上（半径の0.25m内側）に置いて、桶の中の立つ所をふさがない。
@@ -1790,6 +2585,8 @@ DETAIL_MESH = []   # 詳細版に、CadKit を通さずに足す三角形 [(役�
 
 def rod_mesh(role, a, b, r, n=6):
     """a から b への斜めの丸い棒（n角の筒。両端のふたは無し）を、詳細版の三角形として足す。"""
+    if MIRROR[0] is not None:
+        a, b = (2 * MIRROR[0] - a[0], a[1], a[2]), (2 * MIRROR[0] - b[0], b[1], b[2])
     ax, ay, az = a
     d = [b[k] - a[k] for k in range(3)]
     ln = math.sqrt(sum(v * v for v in d)) or 1.0
@@ -1819,7 +2616,7 @@ def make_detail(ship_id):
         r = ROLES.index(key if key in ROLES else "sup")
         pos.extend(round(v * UNIT_M, 2) for v in tris)
         role.extend([r] * (len(tris) // 9))
-    det = {"id": ship_id, "roles": ROLES, "pos": pos, "role": role,
+    det = {"id": ship_id, "roles": roles_out(set(role)), "pos": pos, "role": role,
            "lines": [[round(v * UNIT_M, 2) for v in ln] for ln in lines],
            "flags": [dict(f, **{k: round(f[k] * UNIT_M, 2) for k in ("x", "y", "z", "w", "h")}) for f in flags]}
     js = "window.SHIP_DETAILS=window.SHIP_DETAILS||{};window.SHIP_DETAILS[%s]=%s;\n" % (json.dumps(ship_id), json.dumps(det, ensure_ascii=False, separators=(",", ":")))
