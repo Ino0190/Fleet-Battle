@@ -33,6 +33,21 @@
     oslyabya: ['オスリャービャ', 'oslyabya', 18.33], sissoi: ['シソイ・ヴェリーキー', 'sissoi', 15.65], navarin: ['ナヴァリン', 'navarin', 15], nakhimov: ['アドミラル・ナヒーモフ', 'nakhimov', 17],
     nikolai: ['インペラートル・ニコライ1世', 'nikolai', 14], apraksin: ['ゲネラル・アドミラル・アプラクシン', 'apraksin', 15], senyavin: ['アドミラル・セニャーヴィン', 'ushakov', 16], ushakov: ['アドミラル・ウシャーコフ', 'ushakov', 16],
   };
+  // 艦ごとの耐久（maxHp。沈むまでの体力）と装甲（armor。受ける損害をこの値で割る。1.0 が基準で、大きいほど硬い）。
+  // 艦種の差をつけるためのゲームの調整値で、史実の装甲厚から計算したものではない。表に無い艦は SHIP_STATS_DEFAULT
+  const SHIP_STATS_DEFAULT = { maxHp: 100, armor: 1.0 };
+  const SHIP_STATS = {
+    // 主力戦艦
+    mikasa: { maxHp: 120, armor: 1.4 }, shikishima: { maxHp: 115, armor: 1.35 }, asahi: { maxHp: 115, armor: 1.35 }, fuji: { maxHp: 110, armor: 1.3 },
+    // ボロジノ級
+    suvorov: { maxHp: 110, armor: 1.3 }, aleksandr: { maxHp: 108, armor: 1.28 }, borodino: { maxHp: 108, armor: 1.28 }, oryol: { maxHp: 108, armor: 1.28 },
+    // 装甲巡洋艦
+    kasuga: { maxHp: 90, armor: 1.1 }, nisshin: { maxHp: 90, armor: 1.1 }, izumo: { maxHp: 88, armor: 1.08 }, iwate: { maxHp: 88, armor: 1.08 },
+    tokiwa: { maxHp: 86, armor: 1.05 }, asama: { maxHp: 86, armor: 1.05 }, yakumo: { maxHp: 86, armor: 1.05 }, azuma: { maxHp: 82, armor: 1.0 },
+    // 古い戦艦・海防艦など
+    oslyabya: { maxHp: 95, armor: 1.1 }, sissoi: { maxHp: 92, armor: 1.1 }, navarin: { maxHp: 92, armor: 1.1 }, nikolai: { maxHp: 88, armor: 1.0 }, nakhimov: { maxHp: 78, armor: 0.95 },
+    apraksin: { maxHp: 72, armor: 0.95 }, senyavin: { maxHp: 72, armor: 0.95 }, ushakov: { maxHp: 72, armor: 0.95 },
+  };
   // 編成。12隻対12隻は、日本海海戦の主力の列（英語版 Wikipedia「Battle of Tsushima order of battle」と各艦の記事）。
   //   日本: 第一戦隊（東郷。井内さんが指示する）と、第二戦隊（上村。自分の判断で動く）
   //   ロシア: 第一戦艦隊（ロジェストヴェンスキー）の後ろに、第二・第三戦艦隊が1本の列で続く。前の隊がいなくなると、自分の判断で動く
@@ -61,7 +76,7 @@
   };
   // 砲撃を始める時刻（13:39 からの秒）。資料: ロシア 14:08、日本 14:10。それまで再現モードでは撃たせない
   // 再現モードでは、資料に沈没や離脱の時刻が無い艦は、耐久がこの値より下がらず（★仮）、被害で遅れて列を離れることもない。耐久の棒・火災・煙はそのまま出る
-  const TS_HP_FLOOR = 10;
+  const TS_HP_FLOOR = 10;      // 最大の耐久に対する %
   const hm28 = (h, m) => hm(h + 24, m);      // 5月28日の時刻（clock は 27日 13:39 からの秒を続けて数える）
   const TS_END = hm28(18, 10);      // 海戦の終わり: ウシャーコフの沈没（日本語版 28日 18:10）。この時刻で時間を止めて、結果の欄を出す
   // 隊ごとの出来事（13:39 からの秒）。navy・div は隊の番号（日本の 0=第一戦隊・1=第二戦隊）。c は針路（北から時計回り）、tg=true は一斉回頭、detach=true は前の隊の列から切り離して自分で動く
@@ -797,7 +812,7 @@
   }
 
   function makeShip(navyId, key, idx, x, z, th, fleet) {
-    const navy = NAVIES[navyId], [name, modelId, kn] = SHIP[key], model = window.SHIP_MODELS[modelId], geos = shipGeos(navyId, modelId);
+    const navy = NAVIES[navyId], [name, modelId, kn] = SHIP[key], model = window.SHIP_MODELS[modelId], geos = shipGeos(navyId, modelId), stats = SHIP_STATS[key] || SHIP_STATS_DEFAULT;
     const group = new THREE.Group(), tilt = new THREE.Group(), root = new THREE.Group();
     group.add(tilt); tilt.add(root);
     root.add(new THREE.Mesh(geos.static, shipMat));
@@ -856,7 +871,7 @@
     scene.add(group, wake, shadowBlob);
     const s = {
       navy: navyId, fleet, idx, name, model, x, z, th, v: 0, vmaxBase: kn * KN * fleet.k.speed,
-      hp: 100, alive: true, sink: 0, turning: false, fire: 0, target: null, bearMain: 0, bearSec: 0,
+      hp: stats.maxHp, maxHp: stats.maxHp, armor: stats.armor, alive: true, sink: 0, turning: false, fire: 0, target: null, bearMain: 0, bearSec: 0,
       turrets, guns, beta: 0,
       sol: 0, aimAt: null, lastSpot: 0,                                                  // 照準の合い具合と、いま狙っている敵
       out: false, outT: 0, outSide: 1, outTh: 0, slowT: 0, jam: null, jamClock: 0,     // 列を離れているか・舵が壊れているか
@@ -945,8 +960,8 @@
   const leaderOf = f => f.line.find(s => s.alive) || f.ships.find(s => s.alive) || null;
   // 艦隊の全速: 列を保てるのは、列にいる艦のうち、いちばん遅い艦の最高の速力まで
   const fleetMax = f => f.line.reduce((m, s) => Math.min(m, s.vmaxBase), Infinity);
-  // いま出せる速力。損傷が進むと落ちる（耐久75%までは落ちない。調整値）
-  const capOf = s => CFG.replay ? s.vmaxBase : s.vmaxBase * Math.min(1, 0.4 + 0.8 * s.hp / 100);      // 再現モードでは、被害で遅くならない（列が資料の動きから外れるため）
+  // いま出せる速力。損傷が進むと落ちる（耐久が最大の75%までは落ちない。調整値）
+  const capOf = s => CFG.replay ? s.vmaxBase : s.vmaxBase * Math.min(1, 0.4 + 0.8 * s.hp / s.maxHp);      // 再現モードでは、被害で遅くならない（列が資料の動きから外れるため）
   const aliveCount = f => f.ships.filter(s => s.alive).length;
   const navyAlive = n => byNavy[n].reduce((c, s) => c + (s.alive ? 1 : 0), 0);
   const other = n => (n === 'jp' ? 'ru' : 'jp');
@@ -1077,7 +1092,7 @@
     // 口径（cm）: 主砲は形のファイルの pow から（1.0=30cm、0.6=25cm 前後、0.3=20cm）、副砲は15cm。弾・砲火・砲煙・水柱の大きさと音を、口径に比例させる（30cm を1とする）
     const cal = big ? 20 + (pow - 0.3) / 0.7 * 10 : 15, vs = cal / 30;
     const toward = Math.cos(Math.atan2(s.z - t.z, s.x - t.x) - t.th);      // 撃たれる艦から見た敵の向き（1=艦首の正面、-1=艦尾、0=真横）
-    const p = hitProb(g, r) * rakeK(toward) * (s.turning ? 0.6 : 1) * (t.turning ? 0.8 : 1) * (0.5 + 0.5 * s.hp / 100) * (SPOT.base + SPOT.span * s.sol) * s.fleet.k.hit;
+    const p = hitProb(g, r) * rakeK(toward) * (s.turning ? 0.6 : 1) * (t.turning ? 0.8 : 1) * (0.5 + 0.5 * s.hp / s.maxHp) * (SPOT.base + SPOT.span * s.sol) * s.fleet.k.hit;
     const shooter = tu || gun; shooter.recT = 0;      // 砲身が反動で下がり始める（戻りは dress で進める）
     for (let k = 0; k < n; k++) {
       const m = tilted(s, muzzle(tu || gun, !tu, k)), x0 = s.x + S * (m.x * ct - m.z * st), z0 = s.z + S * (m.x * st + m.z * ct), y0 = m.y * S;
@@ -1124,7 +1139,7 @@
         emit(e.x, e.y, e.z, 0, 0, 0, 0.55, 60 * k * S, 130 * k * S, 1, 0.08, 0.05, 1);
         for (let j = 0; j < 7; j++) emit(e.x, e.y, e.z, rand(-16, 16) * S, rand(10, 26) * S, rand(-16, 16) * S, rand(0.5, 0.95), 16 * k * S, 30 * k * S, 1, 0.16, 0.08, 0.95, 34 * S);
         for (let j = 0; j < 3; j++) { const [lt, vk] = smokeTs(rand(1.5, 3)); emit(e.x, e.y, e.z, rand(-8, 8) * S * vk, rand(6, 16) * S * vk, rand(-8, 8) * S * vk, lt, 16 * k * S, 60 * k * S, 0.16, 0.15, 0.15, 0.7); }
-        if (sh.target.fleet === fleets.jp) { const c = Math.cos(RAKE.end), d = (sh.g.dmg[0] + sh.g.dmg[1]) / 2 * sh.pow; taken[sh.toward > c ? 'bow' : sh.toward < -c ? 'stern' : 'side'] += d; }
+        if (sh.target.fleet === fleets.jp) { const c = Math.cos(RAKE.end), d = (sh.g.dmg[0] + sh.g.dmg[1]) / 2 * sh.pow / Math.max(0.1, sh.target.armor); taken[sh.toward > c ? 'bow' : sh.toward < -c ? 'stern' : 'side'] += d; }
         applyHit(sh.target, sh.g, sh.pow);
         sfx('hit', e.x, e.z, 0.1 + 0.9 * k, k * 30);
       } else {                         // 外れ: 水柱
@@ -1143,15 +1158,16 @@
     if (!sh.salvo) s.sol = Math.min(1, s.sol + k * SPOT.single / n);
     else if (s.lastSpot !== sh.salvo) { s.lastSpot = sh.salvo; s.sol = Math.min(1, s.sol + k * (sh.g === GUN.main ? SPOT.salvoMain : SPOT.salvoSec) / Math.sqrt(n)); }
   }
+  const hpPct = s => s.hp / s.maxHp * 100, hpFloor = s => s.maxHp * TS_HP_FLOOR / 100;
   function applyHit(t, g, pow = 1) {
     if (t.hp <= 0) return;
     const main = g === GUN.main;
-    t.hp -= rand(g.dmg[0], g.dmg[1]) * pow;
+    t.hp -= rand(g.dmg[0], g.dmg[1]) * pow / Math.max(0.1, t.armor);
     if (Math.random() < (main ? 0.35 : 0.06)) t.fire = Math.min(240, t.fire + 120);       // 火災（ゲームの秒）
     if (Math.random() < (main ? 0.12 : 0.01)) { const c = t.turrets.filter(u => u.alive); if (c.length) c[(Math.random() * c.length) | 0].alive = false; }
     if (Math.random() < (main ? 0.4 : 0.15)) { const c = t.guns.filter(u => u.alive); if (c.length) c[(Math.random() * c.length) | 0].alive = false; }
     if (main && pow >= 0.6 && !t.jam && !CFG.replay && Math.random() < CMD.jamP) jamRudder(t, rand(CMD.jamT[0], CMD.jamT[1]));      // 再現モードでは、舵の故障を偶然では起こさない（旗艦が資料の時刻より前に列を離れてしまうため）
-    if (CFG.replay) { if (t.hp < TS_HP_FLOOR) t.hp = TS_HP_FLOOR; return; }      // 再現モードでは、資料に沈没の時刻がある艦（replayStep）以外は沈まない
+    if (CFG.replay) { t.hp = Math.max(t.hp, hpFloor(t)); return; }      // 再現モードでは、資料に沈没の時刻がある艦（replayStep）以外は沈まない
     if (t.hp <= 0) { t.hp = 0; t.alive = false; sfx('sink', t.x, t.z); }
   }
   function jamRudder(t, T, dir) { t.jam = { T, dir: dir || (Math.random() < 0.5 ? -1 : 1) }; t.jamClock = 0; }
@@ -1351,7 +1367,7 @@
           else if (s.outT < CMD.haul || !tail) steer(s, s.outTh + s.outSide * CMD.haulDeg * DEG, capOf(s), dt);
           else follow(s, tail, dt);
         }
-        if (s.fire > 0) { s.fire -= dt; s.hp -= 0.02 * dt; if (CFG.replay) s.hp = Math.max(s.hp, TS_HP_FLOOR); if (s.hp <= 0) { s.hp = 0; s.alive = false; sfx('sink', s.x, s.z); continue; } }
+        if (s.fire > 0) { s.fire -= dt; s.hp -= 0.02 * dt; if (CFG.replay) s.hp = Math.max(s.hp, hpFloor(s)); if (s.hp <= 0) { s.hp = 0; s.alive = false; sfx('sink', s.x, s.z); continue; } }
         gunnery(s, dt);
       }
     }
@@ -1651,7 +1667,7 @@
         }
       }
       if (s.fire > 0) { const [lt, vk] = smokeTs(rand(0.5, 1)); emit(s.x + rand(-25, 25) * S * ct, 9 * S, s.z + rand(-25, 25) * S * st, 0, rand(5, 9) * S * vk, 0, lt, 14 * S, 30 * S, 1, 0.55, 0.15, 0.9); }
-      if (s.hp < 60) { const [lt, vk] = smokeTs(rand(3, 5)); emit(s.x + rand(-30, 30) * S * ct, 9 * S, s.z + rand(-30, 30) * S * st, 0, rand(4, 8) * S * vk, 0, lt, 14 * S, 70 * S, 0.12, 0.12, 0.12, 0.55); }
+      if (hpPct(s) < 60) { const [lt, vk] = smokeTs(rand(3, 5)); emit(s.x + rand(-30, 30) * S * ct, 9 * S, s.z + rand(-30, 30) * S * st, 0, rand(4, 8) * S * vk, 0, lt, 14 * S, 70 * S, 0.12, 0.12, 0.12, 0.55); }
     }
 
     // 船首が切り分ける波・舷側に沿って流れる泡・艦尾の推進器がかき回す泡（進んでいるあいだ出す。泡は、艦の多い戦いでは近くで見ている艦だけ）
@@ -1865,8 +1881,8 @@
     for (const [s, r] of rows) {
       r.d.classList.toggle('dead', !s.alive); r.d.classList.toggle('focus', view.focus === s);
       r.d.classList.toggle('detail', s.alive && (s === lead || s === foeLead || s === view.focus));
-      r.bar.style.width = s.hp.toFixed(0) + '%';
-      r.bar.className = s.hp < 30 ? 'crit' : s.hp < 60 ? 'low' : '';
+      const pct = hpPct(s); r.bar.style.width = pct.toFixed(0) + '%';
+      r.bar.className = pct < 30 ? 'crit' : pct < 60 ? 'low' : '';
       r.m.textContent = s.alive ? s.bearMain : 0; r.s.textContent = s.alive ? s.bearSec : 0;
       const mt = s.turrets.filter(u => u.alive && u.main);
       r.ld.style.width = (s.alive && mt.length ? mt.reduce((c, u) => c + clamp(1 - Math.max(0, u.reload) / (u.load * s.fleet.k.load), 0, 1), 0) / mt.length * 100 : 0).toFixed(0) + '%';
@@ -1884,7 +1900,7 @@
     const afloat = id => CFG.replay ? byNavy[id].filter(s => s.alive && s.st !== '拿捕').length : navyAlive(id);      // 再現モードでは、拿捕された艦を数に入れない
     $('ownCount').textContent = afloat('jp') + '隻'; $('foeCount').textContent = afloat('ru') + '隻';
     for (const [id, el] of [['jp', $('ownSum')], ['ru', $('foeSum')]]) {      // 艦隊全体の耐久（スマホで一覧を畳んでいるときに出す棒）
-      const hp = byNavy[id].reduce((c, s) => c + (s.alive ? s.hp : 0), 0) / byNavy[id].length;
+      const hp = byNavy[id].reduce((c, s) => c + (s.alive ? hpPct(s) : 0), 0) / byNavy[id].length;
       el.style.width = hp.toFixed(0) + '%'; el.className = hp < 30 ? 'crit' : hp < 60 ? 'low' : '';
     }
     const me = leaderOf(fleets.jp), foe = me && enemyLead('jp', me.x, me.z);
@@ -2576,7 +2592,7 @@
       return out;
     },
     state() {
-      const f = id => byNavy[id].map(s => ({ name: s.name, div: s.fleet.id, x: Math.round(s.x), z: Math.round(s.z), course: compass(s.th), kn: +(s.v / KN).toFixed(1), hp: +s.hp.toFixed(1), alive: s.alive, main: s.bearMain, sec: s.bearSec, turrets: s.turrets.filter(t => t.alive).length, guns: s.guns.filter(g => g.alive).length, sol: +s.sol.toFixed(2), mainFire: s.turrets.filter(u => u.main).map(u => Math.round(u.lastFire)), mainRounds: s.turrets.filter(u => u.main).map(u => isFinite(u.rounds) ? u.rounds : null), ranges: [s.rangeMain, s.rangeSec], beta: Math.round(s.beta / DEG), rose: !!(s.rose && s.rose.mesh.visible) }));
+      const f = id => byNavy[id].map(s => ({ name: s.name, div: s.fleet.id, x: Math.round(s.x), z: Math.round(s.z), course: compass(s.th), kn: +(s.v / KN).toFixed(1), hp: +s.hp.toFixed(1), maxHp: s.maxHp, armor: s.armor, alive: s.alive, main: s.bearMain, sec: s.bearSec, turrets: s.turrets.filter(t => t.alive).length, guns: s.guns.filter(g => g.alive).length, sol: +s.sol.toFixed(2), mainFire: s.turrets.filter(u => u.main).map(u => Math.round(u.lastFire)), mainRounds: s.turrets.filter(u => u.main).map(u => isFinite(u.rounds) ? u.rounds : null), ranges: [s.rangeMain, s.rangeSec], beta: Math.round(s.beta / DEG), rose: !!(s.rose && s.rose.mesh.visible) }));
       const fl = q => { return { id: q.id, name: q.name, ai: q.ai, ahead: q.ahead ? q.ahead.id : null, flag: q.flag ? q.flag.name : null, crew: q.crew, k: q.k, maxKn: q.ships.map(x => +(x.vmaxBase / KN).toFixed(2)), fire: q.fireMode, gap: Math.round(q.cmdGap), mode: q.mode, order: compass(q.orderTh), line: q.line.map(x => x.name), out: q.ships.filter(x => x.alive && x.out).map(x => x.name), jam: q.ships.filter(x => x.alive && x.jam).map(x => x.name) }; };
       return { clock: Math.round(clock), running, ended, order: compass(fleets.jp.orderTh), fleet: { jp: fl(fleets.jp), ru: fl(fleets.ru) }, divs: divs.map(fl), jp: f('jp'), ru: f('ru'), shells: shells.length, particles: P.n, errs };
     },
