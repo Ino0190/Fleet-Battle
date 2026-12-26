@@ -226,6 +226,10 @@
     cmd: 1 + 0.5 * (1 - c.skill),                              // 指揮の引き継ぎの時間に掛ける
     speed: c.hull,                                             // 出せる速力に掛ける
   });
+  // 縦に向いた艦への当たりやすさ: 弾は左右より前後（距離の方向）にずれやすいので、艦首や艦尾を敵に向けた艦は、列の長さの分だけ当たりやすい。
+  // 真横を向いた艦で base 倍、真っすぐ縦を向いた艦で base+span 倍。丁字を描かれた側が不利になるようにする調整値で、史実の数字ではない。再現モードでは使わない
+  const RAKE = { base: 0.75, span: 1.2, end: 45 * DEG };      // end: 敵の方位が艦首・艦尾からこの角度より近ければ「縦を向いて当たった」と数える（負けたときの理由に使う）
+  const rakeK = c => (CFG.replay ? 1 : RAKE.base + RAKE.span * c * c);
   // 撃ち方と照準。照準の合い具合 sol（0〜1）は、弾着を見て直すたびに上がり、命中率に (base + span·sol) を掛ける。
   //   斉射（salvo）: 敵へ向けられる砲の装填がそろうのを待って、いっせいに撃つ。水柱がまとまって立つので、自分の弾着を見分けやすい。
   //   各砲ごと（free）: 砲ごとに、装填が終わりしだい撃つ。待たないぶん少し速く撃てるが、同じ敵を味方の何隻もが撃つと、どれが自分の水柱か見分けにくい。
@@ -894,7 +898,7 @@
     for (const d of SETUPS[n]) {
       const jp = d.navy === 'jp', crew = jp ? CREWS.jp : CREWS.ru[CFG.ru];
       const f = { id: d.navy + (divs.filter(q => q.navy === d.navy).length + 1), navy: d.navy, name: d.name, crew, k: condOf(crew), ships: [], line: [], flag: null, cmdGap: 0,
-        fireMode: jp ? CFG.fire : 'free', mode: 'column', orderTh: fv ? 0 : enc[d.navy].th, orderV: (fv ? VIEW_FLEET.kn : NAVIES[d.navy].battleKn) * KN, think: 0,
+        fireMode: jp ? CFG.fire : CFG.ru === 'fresh' && n !== 'tsushima' ? 'salvo' : 'free', mode: 'column', orderTh: fv ? 0 : enc[d.navy].th, orderV: (fv ? VIEW_FLEET.kn : NAVIES[d.navy].battleKn) * KN, think: 0,
         ai: fv ? false : !jp || !!last.jp, ahead: d.column ? last[d.navy] : null };
       if (last[d.navy]) count[d.navy]++;                     // 隊と隊のあいだは、1隻ぶん空ける
       d.ships.forEach((key, i) => {
@@ -928,6 +932,7 @@
     view.az = 0;
     // ふつうの戦いは、両軍の旗艦の真ん中を、三笠の側（北東）からスヴォーロフのほう（南西）へ向いて見る。敵が奥（上）に来る
     if (!fv && !CFG.replay) { view.tx = (enc.jp.x + enc.ru.x) / 2; view.tz = (enc.jp.z + enc.ru.z) / 2; view.az = Math.atan2(enc.jp.x - enc.ru.x, enc.jp.z - enc.ru.z); } view.el = 40 * DEG; view.zoom = 1; view.dist = !fv && !CFG.replay ? Math.max(9000, 1.45 * Math.hypot(enc.jp.x - enc.ru.x, enc.jp.z - enc.ru.z)) : 9000; /* 両軍の旗艦が画面の上下に収まる距離（始めは約15km離れている） */ view.focus = null; view.mode = 'orbit'; document.body.classList.remove('onbridge', 'focusing', 'bino');
+    taken = { bow: 0, stern: 0, side: 0 };
     buildHud(); setSpeedButtons(NAVIES.jp.battleKn);
     orderLine.visible = true;
     running = true;
@@ -979,13 +984,15 @@
     }
     steer(s, Math.atan2(aim.z - s.z, aim.x - s.x), clamp(p.v + (dS - sp) * 0.02, 0, 30), dt);
   }
-  // 敵の先頭艦の考え: 相手を真横に見る向きへ走り、遠ければ寄せ、近すぎれば離す
+  // 敵の先頭艦の考え: 相手を真横に見る向きへ走り、遠ければ寄せ、近すぎれば離す。遠ければ（CHASE）、速力を上げて寄せる
+  const CHASE = { r: 8000, lean: 80 * DEG, kn: 18, slow: 6500 };      // r より遠いとほぼまっすぐ寄せ、slow より近づくまで速力を落とさない（主砲の射程7,300〜7,800mに確実に入るように）。ゲームの調整値
   function think(f) {
     const me = leaderOf(f), you = me && enemyLead(f.navy, me.x, me.z);
     if (!me || !you) return;
     const b = Math.atan2(you.z - me.z, you.x - me.x), r = hypot(you.x - me.x, you.z - me.z);
     const side = Math.abs(wrap(b + Math.PI / 2 - me.th)) < Math.abs(wrap(b - Math.PI / 2 - me.th)) ? 1 : -1;
-    const lean = r > 4500 ? 35 * DEG : r < 2500 ? -25 * DEG : 0;
+    const far = r > CHASE.r, lean = far ? CHASE.lean : r > 4500 ? 35 * DEG : r < 2500 ? -25 * DEG : 0;
+    if (f.navy === 'ru') f.orderV = (r > CHASE.slow ? CHASE.kn : NAVIES.ru.battleKn) * KN;
     f.orderTh = wrap(b + side * (Math.PI / 2 - lean));
   }
 
@@ -1069,14 +1076,15 @@
     const S = CFG.shipScale, L = t.model.length, ct = Math.cos(s.th), st = Math.sin(s.th), pow = tu ? tu.pow : 1, big = tu && tu.main;
     // 口径（cm）: 主砲は形のファイルの pow から（1.0=30cm、0.6=25cm 前後、0.3=20cm）、副砲は15cm。弾・砲火・砲煙・水柱の大きさと音を、口径に比例させる（30cm を1とする）
     const cal = big ? 20 + (pow - 0.3) / 0.7 * 10 : 15, vs = cal / 30;
-    const p = hitProb(g, r) * (s.turning ? 0.6 : 1) * (t.turning ? 0.8 : 1) * (0.5 + 0.5 * s.hp / 100) * (SPOT.base + SPOT.span * s.sol) * s.fleet.k.hit;
+    const toward = Math.cos(Math.atan2(s.z - t.z, s.x - t.x) - t.th);      // 撃たれる艦から見た敵の向き（1=艦首の正面、-1=艦尾、0=真横）
+    const p = hitProb(g, r) * rakeK(toward) * (s.turning ? 0.6 : 1) * (t.turning ? 0.8 : 1) * (0.5 + 0.5 * s.hp / 100) * (SPOT.base + SPOT.span * s.sol) * s.fleet.k.hit;
     const shooter = tu || gun; shooter.recT = 0;      // 砲身が反動で下がり始める（戻りは dress で進める）
     for (let k = 0; k < n; k++) {
       const m = tilted(s, muzzle(tu || gun, !tu, k)), x0 = s.x + S * (m.x * ct - m.z * st), z0 = s.z + S * (m.x * st + m.z * ct), y0 = m.y * S;
       const hit = Math.random() < p;
       const off = hit ? { a: rand(-0.38, 0.38) * L * S, l: rand(-0.05, 0.05) * L * S, y: rand(5, 10) * S }
         : { a: rand(-0.7, 0.7) * L * S, l: (Math.random() < 0.5 ? -1 : 1) * rand(0.14, 0.9) * L * S, y: 0 };
-      shells.push({ x0, y0, z0, fx: s.x, fz: s.z, fth: s.th, vs, cal, salvo: salvoId, t: -k * 0.06 - rand(0, 0.02), T: Math.max(0.7, r / 600 / CFG.timeScale), h: r * 0.05, g, pow, hit, target: t, off, from: s });
+      shells.push({ x0, y0, z0, fx: s.x, fz: s.z, fth: s.th, vs, cal, salvo: salvoId, t: -k * 0.06 - rand(0, 0.02), T: Math.max(0.7, r / 600 / CFG.timeScale), h: r * 0.05, g, pow, hit, target: t, off, from: s, toward });
       const dx = t.x - s.x, dz = t.z - s.z, d = hypot(dx, dz) || 1, vx = dx / d * 60 * S, vz = dz / d * 60 * S;
       emit(x0, y0, z0, vx * 0.2, 0, vz * 0.2, 0.16, 26 * vs * S, 40 * vs * S, 1, 0.82, 0.45, 1);
       { const [lt, vk] = smokeTs(rand(1.6, 2.6) * (0.45 + 0.75 * vs)); const vw = Math.pow(vs, 1.3); emit(x0, y0, z0, vx * 0.5 * vk, 6 * S * vk, vz * 0.5 * vk, lt, 14 * vw * S, 46 * vw * S, 0.74, 0.7, 0.62, 0.5); }      // 砲煙（大きさ vs^1.3、残る長さ 0.45+0.75vs 倍。仮の値）（寿命はゲームの時間。smokeTs）
@@ -1116,6 +1124,7 @@
         emit(e.x, e.y, e.z, 0, 0, 0, 0.55, 60 * k * S, 130 * k * S, 1, 0.08, 0.05, 1);
         for (let j = 0; j < 7; j++) emit(e.x, e.y, e.z, rand(-16, 16) * S, rand(10, 26) * S, rand(-16, 16) * S, rand(0.5, 0.95), 16 * k * S, 30 * k * S, 1, 0.16, 0.08, 0.95, 34 * S);
         for (let j = 0; j < 3; j++) { const [lt, vk] = smokeTs(rand(1.5, 3)); emit(e.x, e.y, e.z, rand(-8, 8) * S * vk, rand(6, 16) * S * vk, rand(-8, 8) * S * vk, lt, 16 * k * S, 60 * k * S, 0.16, 0.15, 0.15, 0.7); }
+        if (sh.target.fleet === fleets.jp) { const c = Math.cos(RAKE.end), d = (sh.g.dmg[0] + sh.g.dmg[1]) / 2 * sh.pow; taken[sh.toward > c ? 'bow' : sh.toward < -c ? 'stern' : 'side'] += d; }
         applyHit(sh.target, sh.g, sh.pow);
         sfx('hit', e.x, e.z, 0.1 + 0.9 * k, k * 30);
       } else {                         // 外れ: 水柱
@@ -1908,12 +1917,21 @@
       }
     }
   }
+  // 負けた理由。井内さんの隊が受けた損害を、敵がどちらに見えていたかで分けて数えたもの（taken）から決める
+  let taken = { bow: 0, stern: 0, side: 0 };
+  function lossReason() {
+    const all = taken.bow + taken.stern + taken.side, pct = v => Math.round(100 * v / all);
+    if (!all) return '';
+    if (taken.bow / all >= 0.5) return `敵に丁字を描かれました。受けた損害の${pct(taken.bow)}%は、艦首を敵に向けていたときのものです。敵を真横に見て撃ち合いましょう。`;
+    if (taken.stern / all >= 0.5) return `背中を撃たれました。受けた損害の${pct(taken.stern)}%は、艦尾を敵に向けていたときのものです。敵を真横に見て撃ち合いましょう。`;
+    return '撃ち合いで押し負けました。敵の列の先頭を横切るように進むと、有利に撃てます。';
+  }
   function finish(won) {
     ended = true;
     setTimeout(() => {
       running = false;
       $('resultTitle').textContent = won ? '勝利' : '敗北';
-      $('resultText').hidden = false; $('resultText').textContent = won ? '敵艦隊をすべて沈めました。' : '味方の艦隊がすべて沈みました。';
+      $('resultText').hidden = false; $('resultText').textContent = won ? '敵艦隊をすべて沈めました。' : lossReason() || '味方の艦隊がすべて沈みました。';
       $('result').hidden = false;
     }, 6000);
   }
