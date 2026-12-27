@@ -1281,7 +1281,12 @@
     R.cam = sc.cam || sc.g.flatMap(g => g.line || g.ships);
     const lead = f => f.line[0] || f.ships.find(q => q.alive);
     for (const id of ['jp', 'ru']) { const f = divs.find(q => q.navy === id && q.line.length && lead(q)) || divs.find(q => q.navy === id && aliveCount(q)); if (f) fleets[id] = f; }
-    if (view.focus && (!view.focus.alive || !R.cam.includes(view.focus.key))) focusShip(null);      // 近くで見ていた艦が次の場面にいないときは、全体へ戻る（艦橋に立っていれば降りる）
+    const stay = view.mode === 'bridge' && view.focus ? view.focus.key : R.back;
+    if (view.focus && (!view.focus.alive || !R.cam.includes(view.focus.key))) {
+      const nm = tsName(view.focus), was = view.mode === 'bridge'; focusShip(null); R.back = was ? stay : null;
+      if (was) { R.lines.push({ text: nm + 'のいない場面なので、上から見ます', left: 6 }); tsDrawLines(); }
+    }      // 近くで見ていた艦が次の場面にいないときは、全体へ戻る（艦橋に立っていれば降り、その艦がまた出てくる場面で、艦橋へ戻す）
+    else if (!view.focus && R.back && R.cam.includes(R.back)) { const q = all.find(o => o.key === R.back && o.alive); R.back = null; if (q) { focusShip(q); setViewMode('bridge'); } }
   }
   // 再現の終わり: 時間を止め、結果の欄に、両軍の沈没・拿捕・残った艦の数を出す。勝敗の文は出さない
   function tsOver() {
@@ -2262,22 +2267,23 @@
     const NY = 1.47 - PV_UP, pts = [new THREE.Vector3(hx, hy, -hz), new THREE.Vector3(0.05, NY - 0.02, -0.075), new THREE.Vector3(-0.03, NY, -0.07), new THREE.Vector3(-0.075, NY, 0), new THREE.Vector3(-0.03, NY, 0.07), new THREE.Vector3(0.05, NY - 0.02, 0.075), new THREE.Vector3(hx, hy, hz)];
     const st = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 24, 0.004, 4, false), B.strapM);
     p.up.add(st);
+    return { bg, st, at: bg.position.clone() };
   }
   function makeFigure(navyId, crouch, role, sailor) {
     const coat = figMat(navyId === 'jp' ? 0x1d2538 : 0x191a1e), black = figMat(0x0b0b0d), gold = figMat(0xc9a23a);
     const p = window.PLPerson.create({ body: coat, legs: coat, cap: false, skin: figMat(0xd9b38f), shoes: black, hair: figMat(0x1c1917) });
     const HY = 1.60 - 1.09, add = (geo, mat, x, y, z) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); p.up.add(m); return m; };      // 頭の高さ（上半身の部品の中での値）
     add(WEAR.collar, coat, -0.004, HY - 0.158, 0); add(WEAR.braid, black, -0.004, HY - 0.130, 0);
-    if (sailor) { add(WEAR.sband, black, 0.008, HY + 0.062, 0); add(WEAR.stop, coat, 0.008, HY + 0.096, 0); }
+    const hat = (geo, mat, x, y, z) => { const m = add(geo, mat, x, y, z); m.position.sub(p.head.position); p.head.add(m); return m; };      // 帽子は頭と一緒に回す
+    if (sailor) { hat(WEAR.sband, black, 0.008, HY + 0.062, 0); hat(WEAR.stop, coat, 0.008, HY + 0.096, 0); }
     else {
-      add(WEAR.band, black, 0.008, HY + 0.058, 0); add(WEAR.crown, coat, 0.008, HY + 0.103, 0); add(WEAR.badge, gold, 0.118, HY + 0.062, 0);
-      const v = add(WEAR.visor, black, 0.082, HY + 0.040, 0); v.scale.set(1.15, 1, 1); v.rotation.z = -0.28;
+      hat(WEAR.band, black, 0.008, HY + 0.058, 0); hat(WEAR.crown, coat, 0.008, HY + 0.103, 0); hat(WEAR.badge, gold, 0.118, HY + 0.062, 0);
+      const v = hat(WEAR.visor, black, 0.082, HY + 0.040, 0); v.scale.set(1.15, 1, 1); v.rotation.z = -0.28;
     }
     // 双眼鏡（全員）: 首の後ろを回る細いひもで、胸の前（みぞおちの少し上、高さ1.24m）に下げる。胸から上の入れ物（p.up）の子にして、前かがみに付いていく。
-    //   のぞいている人（砲術長附）は、胸ではなく両手の間・目の前に持ち、ひもは首から双眼鏡へつなぐ。大きさ（幅15cm・長さ15cm）と色は仮の値
-    const looking = role === '砲術長附';
-    if (looking) p.pose({ hands: [new THREE.Vector3(0.17, 1.575, 0.062), new THREE.Vector3(0.17, 1.575, -0.062)], snap: true });      // 的は手のひらの真ん中（plperson.js の手が入った版から）
-    addBino(p, looking);
+    //   のぞくとき（raiseBino）は、両手の間・目の前に持つ形に切り替える。大きさ（幅15cm・長さ15cm）と色は仮の値
+    const hang = addBino(p, false), eye = addBino(p, true); eye.bg.visible = eye.st.visible = false;
+    p.g.userData.look = { p, role, hang, eye, k: 0, up: false, body: null, head: 0, t: 0, goal: null, ph: Math.random() * 6.28 };
     // 海図の前にしゃがむ人（crouch）も、立たせる。縦につぶすと背の低い人に見えるため、やめた。PLPerson の pose には、腰を落とす指定がない（足の長さが決まっていて、腰は動かせない）
     p.g.traverse(m => { if (m.isMesh) { m.castShadow = true; m.receiveShadow = true; } });      // 人も甲板・互いへ影を落とす
     return p.g;
@@ -2324,6 +2330,58 @@
       if (Math.abs(a[2] - c[2]) < (A[0] + C[0]) / 2 - 1e-6 && Math.abs(a[3] - c[3]) < (A[1] + C[1]) / 2 - 1e-6) m++;
     }
     return m;
+  }
+  // 艦橋と見張り台の人の動き: 役に合わせて、敵の艦・味方の列・行く手・まわりの海を見る。首を先に回し、首だけで足りない向きへは体も回す。
+  // 敵が遠いとき、士官はときどき双眼鏡をのぞく。何をどれだけ見るか（重み）・時間・回る速さは、どれも見た目で決めた仮の値
+  const LOOK_W = {      // [敵, 行く手, 味方の列, 司令長官（艦長）のほう, まわりの海]
+    司令長官: [8, 1, 0.5, 0, 0.5], 司令官: [8, 1, 0.5, 0, 0.5], 参謀長: [6, 1, 1, 1, 1], 参謀: [6, 0.7, 1, 1, 1.3], 艦長: [6, 2.5, 1, 0, 0.5], 砲術長: [9, 0.5, 0, 0.5, 0.5], 砲術長附: [10, 0, 0, 0.3, 0.5], 測的係: [10, 0, 0, 0.3, 0.3],
+    航海長: [2, 5, 2, 1, 1], 航海士: [2, 5, 1, 1, 1], 信号兵: [2, 0.5, 5, 1, 2], 伝令: [3, 0.7, 0.7, 3, 2], 見張り: [3, 0.5, 0.5, 0, 6] };
+  const LOOK = { far: 25000, binoR: 2500, headMax: 62 * DEG, body: 50 * DEG, bodyV: 70 * DEG, headV: 170 * DEG };      // far: これより遠い敵は見えないものとする
+  const LOOK_BINO = { 司令長官: 0.3, 司令官: 0.3, 参謀長: 0.35, 参謀: 0.45, 艦長: 0.35, 砲術長: 0.55, 砲術長附: 0.95, 測的係: 0.5, 航海長: 0.25, 見張り: 0.5 };      // 敵を見るときに双眼鏡をのぞく割合
+  function raiseBino(L, k) {      // k: 0=胸に下げている 〜 1=目に当てている
+    if (k === L.k) return; L.k = k;
+    const on = k > 0; L.hang.bg.visible = L.hang.st.visible = !on; L.eye.bg.visible = on; L.eye.st.visible = k > 0.7;      // ひもは、目の前に来てから出す（途中は手と体で隠れる）
+    if (!on) { L.p.pose({ hands: [null, null], snap: true }); return; }
+    const a = clamp(k / 0.35, 0, 1), b = clamp((k - 0.35) / 0.65, 0, 1), q = b * b * (3 - 2 * b), cx = chestX + 0.03, cy = 1.24;
+    const hx = 0.05 + (cx - 0.05) * a, hy = 0.95 + (cy - 0.95) * a, hz = 0.2 + (0.062 - 0.2) * a;      // 下ろした手 → 胸の双眼鏡 → 目の前
+    const x = hx + (0.17 - hx) * q, y = hy + (1.575 - hy) * q;
+    L.p.pose({ hands: [new THREE.Vector3(x, y, hz), new THREE.Vector3(x, y, -hz)], snap: true });
+    L.eye.bg.position.lerpVectors(L.hang.at, L.eye.at, q); L.eye.bg.rotation.z = -0.12 + (Math.PI / 2 + 0.12) * q;
+  }
+  function pickLook(L, foe, mates, chief) {
+    const w = (LOOK_W[L.role] || LOOK_W.伝令).slice(); if (!foe) w[0] = 0; if (!mates.length) w[2] = 0; if (!chief) w[3] = 0;
+    let u = Math.random() * w.reduce((a, b) => a + b, 0), k = 0; while (k < 4 && (u -= w[k]) > 0) k++;
+    L.goal = ['foe', 'bow', 'mate', 'chief', 'sea'][k]; L.off = rand(-6, 6) * DEG;
+    L.t = k === 0 ? rand(5, 12) : k === 4 ? rand(5, 9) : rand(1.8, 4.5);
+    if (k === 1) L.off = rand(-22, 22) * DEG;
+    if (k === 2) L.mate = mates[Math.floor(Math.random() * mates.length)];
+    if (k === 4) { L.off = L.base + rand(-55, 55) * DEG; L.sweep = rand(-9, 9) * DEG; }      // まわりの海: 立っている側を、ゆっくり見渡す
+    L.up = k === 0 && hypot(foe.x - L.ship.x, foe.z - L.ship.z) > LOOK.binoR && Math.random() < (LOOK_BINO[L.role] || 0);
+  }
+  function updateCrew(dt) {
+    const s = view.focus; if (!s || !s.alive || !s.crewFigs || !s.crewFigs.length) return;
+    let foe = null, fd = LOOK.far; for (const q of byNavy[s.navy === 'jp' ? 'ru' : 'jp']) { if (!q.alive) continue; const d = hypot(q.x - s.x, q.z - s.z); if (d < fd) { fd = d; foe = q; } }
+    const mates = byNavy[s.navy].filter(q => q !== s && q.alive && hypot(q.x - s.x, q.z - s.z) < 4000), chief = s.crewFigs.find(f => /^(司令長官|司令官)$/.test(f.userData.look.role)) || s.crewFigs.find(f => f.userData.look.role === '艦長');
+    const to = q => wrap(Math.atan2(q.z - s.z, q.x - s.x) - s.th);
+    for (const f of s.crewFigs) {
+      const L = f.userData.look;
+      if (L.body === null) { L.body = L.base = -f.rotation.y; L.ship = s; L.t = rand(0, 1.5); L.goal = foe ? 'foe' : 'bow'; L.off = 0; }
+      L.t -= dt;
+      if (L.t <= 0 || (L.goal === 'foe' && !foe) || (L.goal === 'mate' && !L.mate.alive)) pickLook(L, foe, mates, chief && chief !== f && !f.userData.top ? chief : null);
+      let g = L.off;
+      if (L.goal === 'foe') g += to(foe); else if (L.goal === 'mate') g += to(L.mate);
+      else if (L.goal === 'chief') g = Math.atan2(chief.position.z - f.position.z, chief.position.x - f.position.x);
+      else if (L.goal === 'sea') { L.off += L.sweep * dt; g = L.off; }
+      g = wrap(g);
+      const d = wrap(g - L.body), use = L.up || L.k > 0;
+      // 体: 双眼鏡のときは真っすぐ相手へ。そうでないときは、首だけで足りない分だけ回す。じっと敵を見ている間は、体もゆっくり向ける
+      const want = use ? d : Math.abs(d) > LOOK.body ? d - Math.sign(d) * 22 * DEG : L.goal === 'foe' ? d * 0.6 : 0;
+      const bv = Math.min(1, Math.abs(want) / (25 * DEG)) * LOOK.bodyV; L.body = wrap(L.body + clamp(want, -bv * dt, bv * dt));
+      const hw = clamp(wrap(g - L.body), -LOOK.headMax, LOOK.headMax) * (1 - L.k), hv = Math.min(1, 0.05 + Math.abs(hw - L.head) / (20 * DEG)) * LOOK.headV; L.head += clamp(hw - L.head, -hv * dt, hv * dt);
+      L.ph += dt; f.rotation.y = -L.body; L.p.head.rotation.y = -L.head; L.p.head.rotation.z = 0.02 * Math.sin(L.ph * 0.7);
+      const up = L.up && L.goal === 'foe' && Math.abs(wrap(g - L.body)) < 14 * DEG;
+      raiseBino(L, clamp(L.k + (up ? dt : L.up ? 0 : -dt) / 0.7, 0, 1));
+    }
   }
   let crewTags = [], crewDropped = 0;
   function addCrew(s, key) {
@@ -2408,11 +2466,25 @@
     viewSel = m;
     setBino(false);
     document.body.classList.toggle('onbridge', m === 'bridge');
-    $('bridgeBtn').textContent = m === 'bridge' ? '艦橋を降りる' : '艦橋に立つ';
+    bridgeLabel();
     for (const b of $('viewSeg').children) b.classList.toggle('on', b.dataset.v === m);
   }
   function setBino(v) { view.bino = !!v && view.mode === 'bridge'; document.body.classList.toggle('bino', view.bino); $('binoBtn').classList.toggle('on', view.bino); }
-  $('bridgeBtn').addEventListener('click', () => setViewMode(view.mode === 'bridge' ? 'out' : 'bridge'));
+  // 再現モードで艦を選んでいないとき、ボタンひとつで艦橋に立てる艦: その場面に三笠がいれば三笠、いなければ画面に入れている艦の先頭
+  function tsBridgeShip() {
+    const R = CFG.replay; if (!R || R.over || view.focus) return null;
+    const cam = R.cam || ['mikasa'], ok = tsShips().filter(q => q.alive && q.model.bridge && cam.includes(q.key));
+    return ok.find(q => q.key === 'mikasa') || cam.map(k => ok.find(q => q.key === k)).find(Boolean) || null;
+  }
+  function bridgeLabel() {
+    const q = tsBridgeShip(); document.body.classList.toggle('canbridge', !!q);
+    $('bridgeBtn').textContent = view.mode === 'bridge' ? '艦橋を降りる' : q ? tsName(q) + 'の艦橋に立つ' : '艦橋に立つ';
+  }
+  $('bridgeBtn').addEventListener('click', () => {
+    const q = tsBridgeShip(); if (q) { focusShip(q); setViewMode('bridge'); bridgeLabel(); return; }
+    if (CFG.replay) { CFG.replay.back = null; if (view.mode === 'bridge') { focusShip(null); bridgeLabel(); return; } }      // 再現モードでは、降りると全体の画面へ戻る
+    setViewMode(view.mode === 'bridge' ? 'out' : 'bridge');
+  });
   $('binoBtn').addEventListener('click', () => setBino(!view.bino));
   window.addEventListener('keydown', e => {
     if (view.mode !== 'bridge') return;
@@ -2517,9 +2589,10 @@
     const dt = Math.min(0.05, (now - last) / 1000); last = now;
     step(dt);
     animateSea(dt);
+    updateCrew(dt);
     updateCamera(dt);
     updateShadow();
-    hudT += dt; if (hudT > 0.2) { hudT = 0; updateHud(); layoutPhone(); }
+    hudT += dt; if (hudT > 0.2) { hudT = 0; updateHud(); bridgeLabel(); layoutPhone(); }
     placeTags();
     renderer.render(scene, camera);
     requestAnimationFrame(frame);
@@ -2533,6 +2606,7 @@
   // 確認用（自動の検査から使う）
   window.__fleet = {
     cfg: CFG, demoGuns: setDemoGuns, dbgHide(w) { for (const f of divs) for (const q of f.ships) { q.wake.visible = !(w & 1); const g = q.wake.geometry; if (w & 8) g.setDrawRange(0, g.userData.nWake); } skyDome.visible = !(w & 2); particlesHide = !!(w & 4); },
+    gaze: () => (view.focus && view.focus.crewFigs || []).map(f => { const L = f.userData.look; return [L.role, L.goal, Math.round((L.body + L.head) / DEG), +L.k.toFixed(2)]; }), crewStep: dt => updateCrew(dt),      // 確認用: 艦橋の人が何を見ているか（見る相手・艦首からの向き°・双眼鏡）
     bridgeMast: () => (view.focus ? view.focus.model.bridge.mast : undefined),
     atm: ATM, sky: (h, c) => setSky(h, c),
     // 確認用: n コマ分を、実時間を待たずに続けて動かして描き、1コマあたりのミリ秒を返す（最後に描画の終わりを待つ）。コマ数の前後比べに使う

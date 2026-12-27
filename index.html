@@ -92,7 +92,9 @@
   #viewSeg button{font-size:13px;padding:8px 14px;white-space:nowrap}
   body.onbridge #gallery,body.onbridge #facts{display:none}
   #bridgeBar{position:fixed;top:92px;left:50%;transform:translateX(-50%);display:none;gap:8px;z-index:6}
-  body.focusing #bridgeBar,body.onbridge #bridgeBar{display:flex}
+  body.focusing #bridgeBar,body.onbridge #bridgeBar,body.canbridge #bridgeBar{display:flex}
+  body.replay #bridgeBar{top:auto;bottom:118px}      /* 再現モードは、上に出来事の行が出るので、下に置く */
+  body:not(.focusing) #allBtn{display:none!important} body:has(.cover:not([hidden])) #bridgeBar{display:none!important}
   #bridgeBar button{appearance:none;position:static;padding:7px 16px;color:var(--text);font:inherit;font-size:13px;cursor:pointer;white-space:nowrap}
   #bridgeBar button.on{background:var(--accent);color:#1b1b1b;font-weight:700}
   body.viewing #bridgeBtn,#binoBtn{display:none}
