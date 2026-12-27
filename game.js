@@ -282,6 +282,8 @@
   let pxRatio = Math.min(window.devicePixelRatio || 1, phone() ? 1.5 : 2);      // スマホは画面の画素が細かいので、1.5倍までにして軽くする（重いときは tuneQuality がさらに下げる）
   renderer.setPixelRatio(pxRatio);
   renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;      // 縁をやわらかくする（影 #tune で入・切）
+  // 仕上げの色: 海・空・艦の全部に、明暗を少し強く、彩度を少し控えめに（1905年の海の写真の落ち着いた色に寄せる。仮の値）
+  THREE.ShaderChunk.colorspace_fragment += '\n{vec3 q=clamp(gl_FragColor.rgb,0.,1.);q=mix(q,q*q*(3.-2.*q),.45);float l=dot(q,vec3(.2126,.7152,.0722));gl_FragColor.rgb=mix(vec3(l),q,.88);}';
   const scene = new THREE.Scene();
   // ---------- 空と空気 ----------
   // 平安京（heiankyo-next/src/environment/ の sky.js・air.js・light.js、表は core/ledger.js の HOURS）の空の描き方を写した。
@@ -503,7 +505,7 @@
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
       geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-      geo.setAttribute('plank', plankAttr(model.roles, role));
+      { const pl = plankAttr(model.roles, role); if (dy) for (let i = 0; i < pl.array.length; i++) if (!pl.array[i]) pl.array[i] = -1; geo.setAttribute('plank', pl); }      // -1 は砲身（耳軸の高さを原点にしてあるので、水線の汚れを出さない）
       geo.setAttribute('normal', new THREE.BufferAttribute(smoothNormals(pos), 3));
       return geo;
     };
@@ -534,9 +536,9 @@
   const shipMat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
   // 甲板の板の目: 甲板の面（頂点の印 plank が1）にだけ、前後に走る幅18cmの板のすき間・継ぎ目・板ごとの色むらを描く。遠くでは消す
   shipMat.onBeforeCompile = sh => {
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float plank; varying float vPlank; varying vec3 vObj;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvPlank = plank; vObj = position;');
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vPlank; varying vec3 vObj;')
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float plank; varying float vPlank; varying vec3 vObj, vObjN;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvPlank = plank; vObj = position; vObjN = normal;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vPlank; varying vec3 vObj, vObjN;\nfloat wh(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}\nfloat wn(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(wh(i),wh(i+vec2(1,0)),f.x),mix(wh(i+vec2(0,1)),wh(i+vec2(1,1)),f.x),f.y);}')
       .replace('#include <color_fragment>', `#include <color_fragment>
       if (vPlank > 0.5) {
         float pw = 0.18, zc = vObj.z / pw, row = floor(zc), fz = fract(zc);
@@ -547,7 +549,30 @@
         float tone = 0.93 + 0.14 * fract(sin((row + floor(xo) * 57.0) * 78.233) * 43758.5453);
         float fade = 1.0 - smoothstep(0.06, 0.22, px);
         diffuseColor.rgb *= mix(1.0, tone * (1.0 - 0.45 * max(seam, butt)), fade);
-      }`);
+      diffuseColor.rgb *= 0.86 + 0.24 * wn(vObj.xz * vec2(0.22, 0.6)) * (0.7 + 0.6 * wn(vObj.xz * 1.7));      // 甲板の汚れ・濡れのむら
+    } else {
+      // 舷側と上部構造の塗装: 鋼板の継ぎ目・板ごとの色むら・縦に垂れた錆と汚れ・水線のあたりの濡れと塩。数字はどれも見た目で決めた仮の値
+      float up = abs(vObjN.y), side = 1.0 - smoothstep(0.35, 0.7, up), along = abs(vObjN.z) > abs(vObjN.x) ? vObj.x : vObj.z, px = max(fwidth(along), fwidth(vObj.y));
+      float ry = vObj.y / 2.1, row = floor(ry), xx = along / 6.0 + 0.5 * mod(row, 2.0), fy = fract(ry), fx = fract(xx), fade = side * (1.0 - smoothstep(0.08, 0.5, px));
+      float line = max(1.0 - smoothstep(0.0, (0.04 + px) / 2.1, min(fy, 1.0 - fy)), 1.0 - smoothstep(0.0, (0.04 + px) / 6.0, min(fx, 1.0 - fx)));
+      diffuseColor.rgb *= (1.0 - 0.22 * line * fade) * mix(1.0, 0.93 + 0.14 * wh(vec2(row, floor(xx))), fade);
+      float hull = vPlank < -0.5 ? 0.0 : 1.0 - smoothstep(7.0, 9.5, vObj.y);      // 錆と水線の汚れは船体だけ（砲身や艦橋の器具には出さない）
+      float big = wn(vec2(along * 0.16, vObj.y * 0.35) + 3.0), run = wn(vec2(along * 1.5, vObj.y * 0.12)) * 0.65 + wn(vec2(along * 4.7, vObj.y * 0.3) + 9.0) * 0.35;
+      diffuseColor.rgb *= 0.84 + 0.32 * big;
+      float rust = smoothstep(0.60, 0.84, run) * smoothstep(0.3, 0.7, big) * side;
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.17, 0.075, 0.035), rust * 0.34 * (1.0 - smoothstep(0.10, 0.22, dot(diffuseColor.rgb, vec3(0.333)))) * hull);      // 黄色い煙突や白い短艇のような明るい塗装には出さない
+      float wl = vObj.y + 0.9 * wn(vec2(along * 0.35, 1.0));
+      float wet = (1.0 - smoothstep(0.9, 2.3, wl)) * side * hull, salt = smoothstep(1.4, 2.4, wl) * (1.0 - smoothstep(2.4, 4.6, wl)) * side * hull * (0.35 + 0.65 * run);
+      diffuseColor.rgb = mix(diffuseColor.rgb * (1.0 - 0.45 * wet), vec3(0.42, 0.44, 0.45), salt * 0.22);
+    }`)
+      .replace('#include <opaque_fragment>', `{ // 塗装の鈍い照り返し: 太陽のつやと、浅い角度で映る空
+      vec3 V = normalize(vViewPosition), L = normalize((viewMatrix * vec4(uSunDir, 0.0)).xyz), Hh = normalize(L + V);
+      float vis = clamp(dot(reflectedLight.directDiffuse, vec3(1.2)), 0.0, 1.0), gl = vPlank > 0.5 ? 0.35 : 1.0;
+      outgoingLight += uSunCol * pow(max(dot(normal, Hh), 0.0), 38.0) * 0.55 * vis * gl + uSkyCol * pow(1.0 - max(dot(normal, V), 0.0), 4.0) * 0.32 * gl;
+    }
+    #include <opaque_fragment>`);
+    sh.uniforms.uSunDir = AIRU.uSun; sh.uniforms.uSunCol = AIRU.uSunC; sh.uniforms.uSkyCol = AIRU.uHaze;
+    sh.fragmentShader = 'uniform vec3 uSunDir, uSunCol, uSkyCol;\n' + sh.fragmentShader;
   };
   const plankAttr = (roles, role) => { const a = new Float32Array(role.length * 3), d = roles.indexOf('deck'); for (let t = 0; t < role.length; t++) if (role[t] === d) a[t * 3] = a[t * 3 + 1] = a[t * 3 + 2] = 1; return new THREE.BufferAttribute(a, 1); };
   // 航跡の泡の材質。頂点ごとに aF=(種類, 横の位置 u, 艦からの距離 d, 強さ amp) と aG=(泡の帯の半幅 m, 速さ m/s) を持ち、泡の模様は世界の座標で描く（水に付いて動かない）。
@@ -638,20 +663,34 @@
     n: 0, x: new Float32Array(PMAX * 3), v: new Float32Array(PMAX * 3), life: new Float32Array(PMAX), max: new Float32Array(PMAX),
     s0: new Float32Array(PMAX), s1: new Float32Array(PMAX), c: new Float32Array(PMAX * 4), g: new Float32Array(PMAX),
     c2: new Float32Array(PMAX * 3), c2has: new Float32Array(PMAX),
-    dr: new Float32Array(PMAX), ra: new Float32Array(PMAX), h: new Float32Array(PMAX),      // h: 1なら縁のはっきりした粒（水しぶきの滴。煙のようにぼやけない）
+    dr: new Float32Array(PMAX), ra: new Float32Array(PMAX), h: new Float32Array(PMAX), sd: new Float32Array(PMAX),      // h: 1なら縁のはっきりした粒（水しぶきの滴。煙のようにぼやけない）
       // ra: 出てから濃さが上がり切るまでの秒（実時間）。0なら寿命の1/8（今までどおり）      // 空気の抵抗の強さ（1/秒、実時間）。速さが毎秒この割合で減る（指数的な減衰）。0なら今までどおり減らない（煙だけが使う）      // 終了時の色（煙: 根元の濃い黒→先の薄い灰色。c2has=0なら今までどおり色は変わらない）
   };
   const pGeo = new THREE.BufferGeometry();
-  const pPos = new THREE.BufferAttribute(new Float32Array(PMAX * 3), 3), pSize = new THREE.BufferAttribute(new Float32Array(PMAX), 1), pCol = new THREE.BufferAttribute(new Float32Array(PMAX * 4), 4);
-  for (const a of [pPos, pSize, pCol]) a.setUsage(THREE.DynamicDrawUsage);
-  pGeo.setAttribute('position', pPos); pGeo.setAttribute('size', pSize); pGeo.setAttribute('pcolor', pCol);
+  const pPos = new THREE.BufferAttribute(new Float32Array(PMAX * 3), 3), pSize = new THREE.BufferAttribute(new Float32Array(PMAX), 1), pCol = new THREE.BufferAttribute(new Float32Array(PMAX * 4), 4), pSeed = new THREE.BufferAttribute(P.sd, 1);
+  for (const a of [pPos, pSize, pCol, pSeed]) a.setUsage(THREE.DynamicDrawUsage);
+  pGeo.setAttribute('position', pPos); pGeo.setAttribute('size', pSize); pGeo.setAttribute('pcolor', pCol); pGeo.setAttribute('seed', pSeed);
   const pMat = new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, uniforms: { scale: { value: 1 } },
+    transparent: true, depthWrite: false, uniforms: { scale: { value: 1 }, uSun: AIRU.uSun, uSunC: AIRU.uSunC },
     // 粒は、どの画素も粒の中心と同じ深さで描かれる。海面すれすれの大きな粒（艦首のしぶきなど）は、中心より手前の海面に下の方を切られ、縁のまっすぐな横縞の板に見えていた。
     // 海面からの高さが粒の半径より低い粒だけ、深さを（画面の位置と大きさは変えずに）半径の分までカメラ側へ寄せて、海面に切られないようにする。高い所の粒（煙など）は今までどおり
-    vertexShader: 'attribute float size;attribute vec4 pcolor;varying vec4 vC;varying float vH;uniform float scale;void main(){vC=pcolor;vH=step(size,0.0);float sz=abs(size);vec4 mv=modelViewMatrix*vec4(position,1.0);gl_PointSize=max(sz*scale/-mv.z,mix(0.0,1.5,vH));gl_Position=projectionMatrix*mv;'
+    vertexShader: 'attribute float size,seed;attribute vec4 pcolor;varying vec4 vC;varying float vH,vS;varying vec3 vL;uniform float scale;uniform vec3 uSun;void main(){vC=pcolor;vS=seed;vL=normalize((viewMatrix*vec4(uSun,0.)).xyz);vH=step(size,0.0);float sz=abs(size);vec4 mv=modelViewMatrix*vec4(position,1.0);gl_PointSize=max(sz*scale/-mv.z,mix(0.0,1.5,vH));gl_Position=projectionMatrix*mv;'
       + 'float r=0.5*sz, pull=r*(1.0-smoothstep(0.0,r,position.y));vec4 md=mv;md.z=min(mv.z+pull,-1.0);vec4 cd=projectionMatrix*md;gl_Position.z=cd.z/cd.w*gl_Position.w;}',
-    fragmentShader: 'varying vec4 vC;varying float vH;void main(){float d=length(gl_PointCoord-0.5);float a=mix(smoothstep(0.5,0.12,d),smoothstep(0.5,0.36,d),vH);gl_FragColor=vec4(vC.rgb,vC.a*a);}',      // vH=1（水しぶきの滴）は縁を狭くぼかすだけにする
+    // 煙の粒は、粒ごとに向きと模様のちがう雑音で縁を崩し、太陽の側を明るく、反対側を暗くして、もくもくした塊に見せる（火の粒は色が濃いので、明暗をつけない）
+    fragmentShader: `varying vec4 vC;varying float vH,vS;varying vec3 vL;uniform vec3 uSunC;
+      float h(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
+      float n(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y);}
+      float b(vec2 p){return ${phone() ? 'n(p)' : 'n(p)*.62+n(p*2.3+7.)*.38'};}
+      void main(){vec2 q=gl_PointCoord-.5;float d=length(q);
+        if(vH>.5){gl_FragColor=vec4(vC.rgb,vC.a*smoothstep(.5,.36,d));return;}
+        if(d>.5)discard;
+        float t=vS*6.283,c=cos(t),s=sin(t);vec2 u=mat2(c,s,-s,c)*q*5.+vS*vec2(97.,53.);
+        float f=b(u),e=d+(.5-f)*.42,a=smoothstep(.46,.16,e)*smoothstep(.5,.42,d);
+        vec2 g=vec2(b(u+vec2(.35,0.))-f,b(u+vec2(0.,.35))-f)*mat2(c,s,-s,c);
+        vec3 N=normalize(vec3(q.x*2.-g.x*3.2,-q.y*2.+g.y*3.2,.75));
+        float l=dot(N,vL)*.5+.5,mx=max(vC.r,max(vC.g,vC.b)),mn=min(vC.r,min(vC.g,vC.b)),grey=1.-smoothstep(.12,.4,(mx-mn)/max(mx,.01));
+        vec3 col=vC.rgb*mix(1.,.5+.85*l,grey)+uSunC*.05*l*l*grey;
+        gl_FragColor=vec4(col,vC.a*min(1.,a*1.25));}`,
   });
   let particlesHide = false;
   const points = new THREE.Points(pGeo, pMat);
@@ -664,7 +703,7 @@
     const i = P.n++;
     P.x[i * 3] = x; P.x[i * 3 + 1] = y; P.x[i * 3 + 2] = z;
     P.v[i * 3] = vx; P.v[i * 3 + 1] = vy; P.v[i * 3 + 2] = vz;
-    P.life[i] = P.max[i] = life; P.s0[i] = s0; P.s1[i] = s1; P.g[i] = grav; P.dr[i] = dr; P.ra[i] = ra; P.h[i] = hard;
+    P.life[i] = P.max[i] = life; P.s0[i] = s0; P.s1[i] = s1; P.g[i] = grav; P.dr[i] = dr; P.ra[i] = ra; P.h[i] = hard; P.sd[i] = Math.random();
     P.c[i * 4] = r; P.c[i * 4 + 1] = g; P.c[i * 4 + 2] = b; P.c[i * 4 + 3] = a;
     if (c2) { P.c2[i * 3] = c2[0]; P.c2[i * 3 + 1] = c2[1]; P.c2[i * 3 + 2] = c2[2]; P.c2has[i] = 1; } else P.c2has[i] = 0;
   }
@@ -695,7 +734,7 @@
         if (i !== j) {
           for (let k = 0; k < 3; k++) { P.x[i * 3 + k] = P.x[j * 3 + k]; P.v[i * 3 + k] = P.v[j * 3 + k]; P.c2[i * 3 + k] = P.c2[j * 3 + k]; }
           for (let k = 0; k < 4; k++) P.c[i * 4 + k] = P.c[j * 4 + k];
-          P.life[i] = P.life[j]; P.max[i] = P.max[j]; P.s0[i] = P.s0[j]; P.s1[i] = P.s1[j]; P.g[i] = P.g[j]; P.c2has[i] = P.c2has[j]; P.dr[i] = P.dr[j]; P.ra[i] = P.ra[j]; P.h[i] = P.h[j];
+          P.life[i] = P.life[j]; P.max[i] = P.max[j]; P.s0[i] = P.s0[j]; P.s1[i] = P.s1[j]; P.g[i] = P.g[j]; P.c2has[i] = P.c2has[j]; P.dr[i] = P.dr[j]; P.ra[i] = P.ra[j]; P.h[i] = P.h[j]; P.sd[i] = P.sd[j];
         }
         continue;
       }
@@ -704,7 +743,8 @@
       for (let k = 0; k < 3; k++) P.x[i * 3 + k] += P.v[i * 3 + k] * dt;
       if (P.dr[i] > 0) {      // 煙は風で流れる（ゲームの時間で WIND_V m/秒。ゆらぎは風と直角に、風に沿った位置と時刻でゆっくり変わる）
         const along = (P.x[i * 3] * WIND.ux + P.x[i * 3 + 2] * WIND.uz), g = WIND_SWAY * (Math.sin(along / 260 + windT / 25) + 0.6 * Math.sin(along / 110 - windT / 17 + 1.7));
-        const k = wTs * dt;      // 艦の位置と同じく実寸（m）で動かす（艦の大きさの倍率は掛けない）
+        const age = P.max[i] - P.life[i], calm = P.ra[i] > 0 ? Math.min(1, age * Math.max(1, wTs) / SMOKE_TAU / 0.8) : 1;      // 煙突を出てすぐは勢いがあるので風に流されにくい（仮の値）
+        const k = wTs * dt * calm;      // 艦の位置と同じく実寸（m）で動かす（艦の大きさの倍率は掛けない）
         P.x[i * 3] += (WIND.ux * WIND_V - WIND.uz * g) * k; P.x[i * 3 + 2] += (WIND.uz * WIND_V + WIND.ux * g) * k;
       }
       if (P.x[i * 3 + 1] < 0 && P.g[i] > 0) P.x[i * 3 + 1] = 0;
@@ -742,7 +782,7 @@
         n++;
       }
     }
-    pPos.needsUpdate = pSize.needsUpdate = pCol.needsUpdate = true;
+    pPos.needsUpdate = pSize.needsUpdate = pCol.needsUpdate = pSeed.needsUpdate = true;
     pGeo.setDrawRange(0, particlesHide ? 0 : n);
   }
 
@@ -1438,7 +1478,7 @@
     return { main, sec };
   }
   function drawRose(s, dt) {
-    const show = running && !CFG.view && s.alive && (CFG.arcs === 'all' || (CFG.arcs === 'lead' && s === leaderOf(s.fleet)));
+    const show = running && !CFG.view && !view.focus && s.alive && (CFG.arcs === 'all' || (CFG.arcs === 'lead' && s === leaderOf(s.fleet)));
     if (!show) { if (s.rose) { s.rose.mesh.visible = s.rose.line.visible = false; for (const rg of s.rose.rings) rg.line.visible = false; } return; }
     const r = s.rose || (s.rose = makeRose(s));
     const lead = s === leaderOf(s.fleet);
@@ -1594,6 +1634,15 @@
     b.material.uniforms.uOp.value = 0.30 * (1 - sinkK * 2);
     b.visible = true;
   }
+  // 煙突の口の太さ（前後の幅、m）。形のデータの、口の高さにある点から艦の形ごとに1回だけ測る。測れなければ全幅の0.2倍
+  const MOUTH = new Map(), mouthV = new THREE.Vector3();
+  function mouthW(model, fn) {
+    let w = MOUTH.get(fn); if (w !== undefined) return w;
+    const P = model.parts.static.pos; let a = Infinity, b = -Infinity;
+    for (let i = 0; i < P.length; i += 3) if (Math.abs(P[i + 1] - fn.y) < 0.4 && Math.abs(P[i + 2] - fn.z) < 3.5 && Math.abs(P[i] - fn.x) < 3.5) { a = Math.min(a, P[i]); b = Math.max(b, P[i]); }
+    w = b - a; if (!(w > 1 && w < 7)) w = model.beam * 0.2; MOUTH.set(fn, w); return w;
+  }
+  const mouthAt = (s, fn) => { s.group.updateMatrixWorld(true); return s.root.localToWorld(mouthV.set(fn.x, fn.y, fn.z)); };
   function dress(s, dt) {
     const S = CFG.shipScale;
     if (!s.alive) {
@@ -1638,12 +1687,13 @@
       // 1コマが長いとき（重いとき・時間の速さが大きいとき）は、たまった分を1コマで何粒か出す。出たはずの時刻からの遅れ（age）の分だけ上へずらして置き、柱が玉の列のように途切れないようにする（多くても8粒）
       for (let nPuff = 0; s.colT > iv && nPuff < 8; nPuff++) {
         s.colT -= iv; const age = s.colT; SMOKE_STAT.puff++;
-        const ct = Math.cos(s.th), st = Math.sin(s.th), d0 = s.model.beam * 0.2 * S, kS = clamp(s.v / (18 * KN), 0.25, 1.4);
+        const ct = Math.cos(s.th), st = Math.sin(s.th), kS = clamp(s.v / (18 * KN), 0.25, 1.4);
         for (const fn of s.model.funnels) {
           const fx = s.x + (fn.x * ct - fn.z * st) * S, fz = s.z + (fn.x * st + fn.z * ct) * S, fy = fn.y * S;
           const rise = Math.max(8 * S, (mastTop(s.model) * 1.08 - fn.y) * S) * (1.2 - 0.45 * clamp(kS, 0, 1)), vs = s.v * ts, buoy = 0.12 * S * Math.max(1, ts), dk = rand(0.03, 0.05);
-          const vy = rise * k1 * rand(0.92, 1.05);
-          emit(fx + rand(-0.2, 0.2) * d0, fy + 0.1 * d0 + vy * age, fz + rand(-0.2, 0.2) * d0, ct * vs, vy, st * vs, SMOKE_COL / k1 * rand(0.9, 1.1), d0 * 1.25, d0 * 3.2,
+          const vy = rise * k1 * rand(0.92, 1.05), d0 = mouthW(s.model, fn) * S, m = mouthAt(s, fn);      // d0: 煙突の口の実際の太さ。m: 艦の傾きも入れた口の位置
+          // 粒は口の少し下（煙突の中）から出す。煙突の手前の壁に隠れるので、口から湧き出して見える
+          emit(m.x + rand(-0.12, 0.12) * d0, m.y - 0.55 * d0 + vy * age, m.z + rand(-0.12, 0.12) * d0, ct * vs, vy, st * vs, SMOKE_COL / k1 * rand(0.9, 1.1), d0 * 1.3, s.model.beam * 0.62 * S,
             dk, dk, dk + 0.01, 0.85, -buoy * k1, [0.22, 0.22, 0.24], k1, 0.02);      // 濃さはほぼすぐ上げる（0.12秒かけると、止まっているときは勢いが強く、口のすぐ上が透けてすき間に見えた）
         }
       }
