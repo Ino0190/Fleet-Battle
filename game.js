@@ -781,9 +781,9 @@
       if (sh.t < 0 || n >= PMAX) continue;
       // 弾の光: 口径の倍率 vs（30cm=1、20cm=0.67、15cm=0.5）を q = 0（15cm）〜1（30cm）に直して、大きさ・色・尾を連続に変える。
       //   主砲の弾は大きい橙色の光に、進む向きの後ろへ薄れていく尾（後ろの点。30cm で4つ）を付ける。副砲の弾は小さく白っぽく淡く、尾は無し（値は見た目で決めた仮の値）
-      const u = sh.t / sh.T, e = shellEnd(sh), q = clamp(((sh.vs || sh.g.size) - 0.5) / 0.5, 0, 1), nt = Math.round(4 * q * q), S3 = CFG.shipScale;
+      const u = sh.t / sh.T, e = shellEnd(sh), q = clamp(((sh.vs || sh.g.size) - 0.5) / 0.5, 0, 1), nt = Math.round(2 + 5 * q), S3 = CFG.shipScale;
       for (let j = 0; j <= nt && n < PMAX; j++) {
-        const uj = Math.max(0, u - j * 0.014);
+        const uj = Math.max(0, u - j * 0.012);
         pa[n * 3] = sh.x0 + (e.x - sh.x0) * uj;
         pa[n * 3 + 1] = sh.y0 + (e.y - sh.y0) * uj + 4 * sh.h * uj * (1 - uj);
         pa[n * 3 + 2] = sh.z0 + (e.z - sh.z0) * uj;
@@ -1146,6 +1146,10 @@
     const px = isGun ? w.x : w.px, pz = isGun ? w.z : w.pz;
     return { x: px + Math.cos(ph) * h - Math.sin(ph) * o, z: pz + Math.sin(ph) * h + Math.cos(ph) * o, y: w.y + Math.sin(w.el) * len };
   }
+  // 砲弾の飛び方。v: 射程を飛ぶ平均の速さ（m/秒、ゲームの時間）。似た英国の30cm40口径砲は 4,570m を 6.66秒（navweaps の Mark IX。平均約686m/秒）で、三笠の砲は初速がそれより低いので 640 とした。
+  //   minT: 実時間でこれより短くはしない（一瞬で見えなくなるので。前は 0.7秒で、20倍速では 4,400m を実際の約2倍の時間かけて飛んでいた）
+  //   arc: 山なりの高さ（真空での gT²/8 の何倍か）。艦を大きく見せている分だけ少し高くする。minT と arc は仮の値（前は射程の5% = 4,400m で 220m と高すぎて、ふわりと見えた）
+  const SHELL = { v: 640, minT: 0.25, arc: 1.5 };
   // tu は撃つ砲塔、gun は撃つ砲郭の副砲（どちらか一方を渡す）。salvoId は斉射の番号（各砲ごとの撃ち方では 0）
   function fire(s, t, g, n, r, tu, gun, salvoId = 0) {
     const S = CFG.shipScale, L = t.model.length, ct = Math.cos(s.th), st = Math.sin(s.th), pow = tu ? tu.pow : 1, big = tu && tu.main;
@@ -1159,7 +1163,7 @@
       const hit = Math.random() < p;
       const off = hit ? { a: rand(-0.38, 0.38) * L * S, l: rand(-0.05, 0.05) * L * S, y: rand(5, 10) * S }
         : { a: rand(-0.7, 0.7) * L * S, l: (Math.random() < 0.5 ? -1 : 1) * rand(0.14, 0.9) * L * S, y: 0 };
-      shells.push({ x0, y0, z0, fx: s.x, fz: s.z, fth: s.th, vs, cal, salvo: salvoId, t: -k * 0.06 - rand(0, 0.02), T: Math.max(0.7, r / 600 / CFG.timeScale), h: r * 0.05, g, pow, hit, target: t, off, from: s, toward });
+      shells.push({ x0, y0, z0, fx: s.x, fz: s.z, fth: s.th, vs, cal, salvo: salvoId, t: -k * 0.06 - rand(0, 0.02), T: Math.max(SHELL.minT, r / SHELL.v / CFG.timeScale), h: SHELL.arc * 9.81 * (r / SHELL.v) ** 2 / 8, g, pow, hit, target: t, off, from: s, toward });
       const dx = t.x - s.x, dz = t.z - s.z, d = hypot(dx, dz) || 1, vx = dx / d * 60 * S, vz = dz / d * 60 * S;
       emit(x0, y0, z0, vx * 0.2, 0, vz * 0.2, 0.16, 26 * vs * S, 40 * vs * S, 1, 0.82, 0.45, 1);
       { const [lt, vk] = smokeTs(rand(1.6, 2.6) * (0.45 + 0.75 * vs)); const vw = Math.pow(vs, 1.3); emit(x0, y0, z0, vx * 0.5 * vk, 6 * S * vk, vz * 0.5 * vk, lt, 14 * vw * S, 46 * vw * S, 0.74, 0.7, 0.62, 0.5); }      // 砲煙（大きさ vs^1.3、残る長さ 0.45+0.75vs 倍。仮の値）（寿命はゲームの時間。smokeTs）
@@ -1187,6 +1191,24 @@
     const n = k > 0.8 ? 9 : 5, kv = Math.pow(k, 1.1), kg = Math.pow(k, 0.7), kw = Math.pow(k, 1.3), kl = 0.55 + 0.6 * k;
     for (let j = 0; j < n; j++) { const [lt, vk] = smokeTs(rand(1.1, 1.9) * kl); emit(e.x + rand(-3, 3) * S * kw, 0, e.z + rand(-3, 3) * S * kw, rand(-2, 2) * S * vk, rand(22, 58) * kv * S * vk, rand(-2, 2) * S * vk, lt, 9 * kw * S, 22 * kw * S, 0.95, 0.97, 1, 0.85, 42 * kg * S * vk * vk); }      // 水柱も、寿命と速さと重力をゲームの時間に合わせる（時間20倍で水柱が画面に20倍たまり、白い塊だらけになっていた）
   }
+  // 命中の爆煙: 塊が立ち上がり、残る砲煙と同じく風に流れて千切れる。寿命はゲームの時間
+  function burstSmoke(x, y, z, k, n, a, light) {
+    const S = CFG.shipScale, ts = Math.max(1, CFG.timeScale), kw = Math.pow(k, 1.2);
+    for (let j = 0; j < n; j++) {
+      const lt = Math.max(0.6, (30 + 60 * kw) * rand(0.6, 1.15) / ts * (light ? 0.5 : 1)), an = rand(0, 2 * Math.PI), v = rand(2, 9) * kw * S * ts, c = light ? rand(0.5, 0.6) : rand(0.07, 0.13);
+      emit(x, y, z, Math.cos(an) * v, rand(3, 17) * kw * S * ts, Math.sin(an) * v, lt, 12 * kw * S, rand(36, 66) * kw * S, c * 1.06, c, c * 0.92, a * rand(0.7, 1), 0, light ? [0.66, 0.66, 0.65] : [0.33, 0.32, 0.31], ts / 2.2, 0.08, 0, 1);
+    }
+  }
+  // 命中の瞬間。k は口径の倍率（30cm=1）、jp は日本の弾か。
+  //   日本の弾（伊集院信管・下瀬火薬）は触れた所で破裂し、強い炎・黒い煙・無数の破片になる。ロシアの弾は中へ入ってから破裂し、煙はほとんど出ない（セミョーノフ『ツシマ海戦』）。
+  //   閃光 → 橙の火の玉（すぐ黒ずむ） → 破片 → 残る煙 の順。閃光・火の玉・破片は、時間を速めても見えるように実時間で出す。大きさ・長さは仮の値
+  function hitBurst(x, y, z, k, jp) {
+    const S = CFG.shipScale, kw = Math.pow(k, 1.2), few = phone() ? 0.5 : 1, big = jp ? 1 : 0.6;
+    emit(x, y, z, 0, 0, 0, 0.13, 34 * kw * S * big, 62 * kw * S * big, 1, 0.92, 0.52, 1);
+    for (let j = 0, n = Math.ceil((jp ? 9 : 4) * few); j < n; j++) emit(x, y, z, rand(-36, 36) * kw * S * big, rand(4, 58) * kw * S * big, rand(-36, 36) * kw * S * big, rand(0.45, 0.95) * (0.6 + 0.4 * k), 16 * kw * S * big, rand(30, 48) * kw * S * big, 1, rand(0.5, 0.72), 0.16, 0.95, 0, [0.16, 0.11, 0.08], 3, 0.02);
+    for (let j = 0, n = Math.round((jp ? 26 : 10) * kw * few); j < n; j++) { const an = rand(0, 2 * Math.PI), v = rand(25, 95) * S * (0.5 + 0.5 * k), hot = Math.random() < 0.45; emit(x, y, z, Math.cos(an) * v, rand(15, 70) * S * (0.5 + 0.5 * k), Math.sin(an) * v, rand(0.35, 0.8), rand(0.35, 0.95) * S, 0.3 * S, hot ? 1 : 0.1, hot ? 0.62 : 0.09, hot ? 0.2 : 0.08, 1, 95 * S, null, 0, 0.01, 1); }
+    burstSmoke(x, y, z, k, Math.ceil((jp ? (k > 0.6 ? 6 : 3) : 2) * few), jp ? 0.8 : 0.3, !jp);
+  }
   function updateShells(dt) {
     const S = CFG.shipScale;
     for (let i = shells.length - 1; i >= 0; i--) {
@@ -1196,16 +1218,14 @@
       const e = shellEnd(sh), k = sh.vs || sh.g.size;      // 爆発・水柱の大きさも口径に比例
       spot(sh);
       if (sh.hit && sh.target.hp > 0) {
-        // 命中は赤い閃光と赤い火の粉（外れの白い水柱と見分けるため）。そのあとに黒い煙
-        emit(e.x, e.y, e.z, 0, 0, 0, 0.55, 60 * k * S, 130 * k * S, 1, 0.08, 0.05, 1);
-        for (let j = 0; j < 7; j++) emit(e.x, e.y, e.z, rand(-16, 16) * S, rand(10, 26) * S, rand(-16, 16) * S, rand(0.5, 0.95), 16 * k * S, 30 * k * S, 1, 0.16, 0.08, 0.95, 34 * S);
-        for (let j = 0; j < 3; j++) { const [lt, vk] = smokeTs(rand(1.5, 3)); emit(e.x, e.y, e.z, rand(-8, 8) * S * vk, rand(6, 16) * S * vk, rand(-8, 8) * S * vk, lt, 16 * k * S, 60 * k * S, 0.16, 0.15, 0.15, 0.7); }
+        hitBurst(e.x, e.y, e.z, k, sh.from.navy === 'jp');
         if (sh.target.fleet === fleets[ME]) { const c = Math.cos(RAKE.end), d = (sh.g.dmg[0] + sh.g.dmg[1]) / 2 * sh.pow / Math.max(0.1, sh.target.armor); taken[sh.toward > c ? 'bow' : sh.toward < -c ? 'stern' : 'side'] += d; }
         applyHit(sh.target, sh.g, sh.pow, sh.from.fleet.might);
         sfx('hit', e.x, e.z, 0.1 + 0.9 * k, k * 30);
       } else {                         // 外れ: 水柱
         sfx('splash', e.x, e.z, 0.2 + 0.8 * k, k * 30);
         waterColumn(e.x, e.z, k);
+        if (sh.from.navy === 'jp' && k > 0.6) burstSmoke(e.x, 8 * S * k, e.z, k * 0.7, 2, 0.4);      // 日本の弾は水に触れても破裂し、水柱に黒い煙が混じる
       }
       shells.splice(i, 1);
     }
