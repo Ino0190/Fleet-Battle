@@ -665,29 +665,30 @@
     n: 0, x: new Float32Array(PMAX * 3), v: new Float32Array(PMAX * 3), life: new Float32Array(PMAX), max: new Float32Array(PMAX),
     s0: new Float32Array(PMAX), s1: new Float32Array(PMAX), c: new Float32Array(PMAX * 4), g: new Float32Array(PMAX),
     c2: new Float32Array(PMAX * 3), c2has: new Float32Array(PMAX),
-    dr: new Float32Array(PMAX), ra: new Float32Array(PMAX), h: new Float32Array(PMAX), sd: new Float32Array(PMAX),      // h: 1なら縁のはっきりした粒（水しぶきの滴。煙のようにぼやけない）
+    dr: new Float32Array(PMAX), ra: new Float32Array(PMAX), h: new Float32Array(PMAX), sd: new Float32Array(PMAX), wr: new Float32Array(PMAX), wa: new Float32Array(PMAX),      // wr: 1なら薄れるにつれて掠れる粒（砲煙）、wa: 今の掠れ具合（0〜1）      // h: 1なら縁のはっきりした粒（水しぶきの滴。煙のようにぼやけない）
       // ra: 出てから濃さが上がり切るまでの秒（実時間）。0なら寿命の1/8（今までどおり）      // 空気の抵抗の強さ（1/秒、実時間）。速さが毎秒この割合で減る（指数的な減衰）。0なら今までどおり減らない（煙だけが使う）      // 終了時の色（煙: 根元の濃い黒→先の薄い灰色。c2has=0なら今までどおり色は変わらない）
   };
   const pGeo = new THREE.BufferGeometry();
-  const pPos = new THREE.BufferAttribute(new Float32Array(PMAX * 3), 3), pSize = new THREE.BufferAttribute(new Float32Array(PMAX), 1), pCol = new THREE.BufferAttribute(new Float32Array(PMAX * 4), 4), pSeed = new THREE.BufferAttribute(P.sd, 1);
-  for (const a of [pPos, pSize, pCol, pSeed]) a.setUsage(THREE.DynamicDrawUsage);
-  pGeo.setAttribute('position', pPos); pGeo.setAttribute('size', pSize); pGeo.setAttribute('pcolor', pCol); pGeo.setAttribute('seed', pSeed);
+  const pPos = new THREE.BufferAttribute(new Float32Array(PMAX * 3), 3), pSize = new THREE.BufferAttribute(new Float32Array(PMAX), 1), pCol = new THREE.BufferAttribute(new Float32Array(PMAX * 4), 4), pSeed = new THREE.BufferAttribute(P.sd, 1), pWear = new THREE.BufferAttribute(P.wa, 1);
+  for (const a of [pPos, pSize, pCol, pSeed, pWear]) a.setUsage(THREE.DynamicDrawUsage);
+  pGeo.setAttribute('position', pPos); pGeo.setAttribute('size', pSize); pGeo.setAttribute('pcolor', pCol); pGeo.setAttribute('seed', pSeed); pGeo.setAttribute('wear', pWear);
   const pMat = new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, uniforms: { scale: { value: 1 }, uSun: AIRU.uSun, uSunC: AIRU.uSunC },
     // 粒は、どの画素も粒の中心と同じ深さで描かれる。海面すれすれの大きな粒（艦首のしぶきなど）は、中心より手前の海面に下の方を切られ、縁のまっすぐな横縞の板に見えていた。
     // 海面からの高さが粒の半径より低い粒だけ、深さを（画面の位置と大きさは変えずに）半径の分までカメラ側へ寄せて、海面に切られないようにする。高い所の粒（煙など）は今までどおり
-    vertexShader: 'attribute float size,seed;attribute vec4 pcolor;varying vec4 vC;varying float vH,vS;varying vec3 vL;uniform float scale;uniform vec3 uSun;void main(){vC=pcolor;vS=seed;vL=normalize((viewMatrix*vec4(uSun,0.)).xyz);vH=step(size,0.0);float sz=abs(size);vec4 mv=modelViewMatrix*vec4(position,1.0);gl_PointSize=max(sz*scale/-mv.z,mix(0.0,1.5,vH));gl_Position=projectionMatrix*mv;'
+    vertexShader: 'attribute float size,seed,wear;attribute vec4 pcolor;varying vec4 vC;varying float vH,vS,vW;varying vec3 vL;uniform float scale;uniform vec3 uSun;void main(){vC=pcolor;vS=seed;vW=wear;vL=normalize((viewMatrix*vec4(uSun,0.)).xyz);vH=step(size,0.0);float sz=abs(size);vec4 mv=modelViewMatrix*vec4(position,1.0);gl_PointSize=max(sz*scale/-mv.z,mix(0.0,1.5,vH));gl_Position=projectionMatrix*mv;'
       + 'float r=0.5*sz, pull=r*(1.0-smoothstep(0.0,r,position.y));vec4 md=mv;md.z=min(mv.z+pull,-1.0);vec4 cd=projectionMatrix*md;gl_Position.z=cd.z/cd.w*gl_Position.w;}',
     // 煙の粒は、粒ごとに向きと模様のちがう雑音で縁を崩し、太陽の側を明るく、反対側を暗くして、もくもくした塊に見せる（火の粒は色が濃いので、明暗をつけない）
-    fragmentShader: `varying vec4 vC;varying float vH,vS;varying vec3 vL;uniform vec3 uSunC;
+    fragmentShader: `varying vec4 vC;varying float vH,vS,vW;varying vec3 vL;uniform vec3 uSunC;
       float h(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
       float n(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y);}
       float b(vec2 p){return ${phone() ? 'n(p)' : 'n(p)*.62+n(p*2.3+7.)*.38'};}
       void main(){vec2 q=gl_PointCoord-.5;float d=length(q);
         if(vH>.5){gl_FragColor=vec4(vC.rgb,vC.a*smoothstep(.5,.36,d));return;}
         if(d>.5)discard;
-        float t=vS*6.283,c=cos(t),s=sin(t);vec2 u=mat2(c,s,-s,c)*q*5.+vS*vec2(97.,53.);
-        float f=b(u),e=d+(.5-f)*.42,a=smoothstep(.46,.16,e)*smoothstep(.5,.42,d);
+        float t=vS*6.283,c=cos(t),s=sin(t);float w=step(.0001,vW);if(w>.5){t=(vS-.5)*.7;c=cos(t);s=sin(t);}      // 掠れる煙は、模様を横に長くして、筋になって切れるようにする
+        vec2 u=mat2(c,s,-s,c)*q*mix(vec2(5.),vec2(3.6,5.2),w)+vS*vec2(97.,53.);
+        float f=b(u),e=d+(.5-f)*(.42+w*(.3+.35*vW)),a=smoothstep(.46,.16,e)*smoothstep(.5,.42,d)*mix(1.,smoothstep(vW*.7-.2,vW*.7+.15,f),w);
         vec2 g=vec2(b(u+vec2(.35,0.))-f,b(u+vec2(0.,.35))-f)*mat2(c,s,-s,c);
         vec3 N=normalize(vec3(q.x*2.-g.x*3.2,-q.y*2.+g.y*3.2,.75));
         float l=dot(N,vL)*.5+.5,mx=max(vC.r,max(vC.g,vC.b)),mn=min(vC.r,min(vC.g,vC.b)),grey=1.-smoothstep(.12,.4,(mx-mn)/max(mx,.01));
@@ -700,12 +701,12 @@
   scene.add(points);
 
   // c2（終了時の色 [r,g,b]）を渡すと、粒の色が寿命のあいだに r,g,b から c2 へ変わる（煙: 根元の濃い黒→先の薄い灰色）。省略時は今までどおり色は変わらない
-  function emit(x, y, z, vx, vy, vz, life, s0, s1, r, g, b, a, grav = 0, c2 = null, dr = 0, ra = 0, hard = 0) {
+  function emit(x, y, z, vx, vy, vz, life, s0, s1, r, g, b, a, grav = 0, c2 = null, dr = 0, ra = 0, hard = 0, wear = 0) {
     if (P.n >= PMAX - 600) return;
     const i = P.n++;
     P.x[i * 3] = x; P.x[i * 3 + 1] = y; P.x[i * 3 + 2] = z;
     P.v[i * 3] = vx; P.v[i * 3 + 1] = vy; P.v[i * 3 + 2] = vz;
-    P.life[i] = P.max[i] = life; P.s0[i] = s0; P.s1[i] = s1; P.g[i] = grav; P.dr[i] = dr; P.ra[i] = ra; P.h[i] = hard; P.sd[i] = Math.random();
+    P.life[i] = P.max[i] = life; P.s0[i] = s0; P.s1[i] = s1; P.g[i] = grav; P.dr[i] = dr; P.ra[i] = ra; P.h[i] = hard; P.sd[i] = Math.random(); P.wr[i] = wear;
     P.c[i * 4] = r; P.c[i * 4 + 1] = g; P.c[i * 4 + 2] = b; P.c[i * 4 + 3] = a;
     if (c2) { P.c2[i * 3] = c2[0]; P.c2[i * 3 + 1] = c2[1]; P.c2[i * 3 + 2] = c2[2]; P.c2has[i] = 1; } else P.c2has[i] = 0;
   }
@@ -726,6 +727,17 @@
   //   寿命を実時間のままにすると、画面の煙の量が速さの倍に増え、20倍の戦闘では海の上がもやのようになっていた。
   //   寿命を 1/速さ にし、速さは同じ倍だけ上げて、ゲームの時間で見た形（上がる高さ・広がり）をそろえる。ただし実時間で0.2秒より短くはしない（一瞬で消えて見えないので。仮の値）
   const smokeTs = l => { const lt = Math.max(0.2, l / Math.max(1, CFG.timeScale)); return [lt, l / lt]; };
+  // 残る砲煙: 砲口から噴き出してすぐ勢いを失い、その場に漂って、広がりながら掠れ、風（WIND）に流れて消える。艦は先へ進むので、煙は後ろに取り残される。
+  //   dx,dz: 撃った向き（長さ1）、vs: 口径の倍率（30cm=1）。残る長さはゲームの時間で 主砲約80〜115秒、副砲約35〜50秒。無煙火薬なので薄い黄褐色から灰色にする。長さ・大きさ・濃さは見た目で決めた仮の値
+  const GUN_SMOKE = { life: [18, 80], tau: 1.6, a: [0.2, 0.4] };
+  function gunSmoke(x, y, z, dx, dz, vs) {
+    const S = CFG.shipScale, ts = Math.max(1, CFG.timeScale), vw = Math.pow(vs, 1.3), G = GUN_SMOKE;
+    const m = vs > 0.6 ? (phone() ? 4 : 7) : (phone() ? 1 : 2);
+    for (let j = 0; j < m; j++) {      // 砲口から先へ、大きさと届く所のちがう塊を並べる。先の塊ほど大きい
+      const u = (j + rand(0.3, 1)) / m, lt = Math.max(0.5, (G.life[0] + G.life[1] * vw) * rand(0.55, 1.15) / ts), v = (8 + 30 * u) * vw * S * ts, sp = rand(-0.22, 0.22);
+      emit(x, y, z, (dx - dz * sp) * v, rand(-1, 4.5) * S * ts * vw, (dz + dx * sp) * v, lt, (6 + 7 * u) * vw * S, rand(26, 58) * vw * S, 0.8, 0.75, 0.65, (G.a[0] + (G.a[1] - G.a[0]) * vw) * rand(0.6, 1), 0, [0.7, 0.71, 0.71], ts / G.tau, Math.min(0.15, 0.6 / ts), 0, 1);
+    }
+  }
   function updateParticles(dt) {
     const wTs = Math.max(0, CFG.timeScale); windT += dt * wTs;
     let i = 0;
@@ -736,7 +748,7 @@
         if (i !== j) {
           for (let k = 0; k < 3; k++) { P.x[i * 3 + k] = P.x[j * 3 + k]; P.v[i * 3 + k] = P.v[j * 3 + k]; P.c2[i * 3 + k] = P.c2[j * 3 + k]; }
           for (let k = 0; k < 4; k++) P.c[i * 4 + k] = P.c[j * 4 + k];
-          P.life[i] = P.life[j]; P.max[i] = P.max[j]; P.s0[i] = P.s0[j]; P.s1[i] = P.s1[j]; P.g[i] = P.g[j]; P.c2has[i] = P.c2has[j]; P.dr[i] = P.dr[j]; P.ra[i] = P.ra[j]; P.h[i] = P.h[j]; P.sd[i] = P.sd[j];
+          P.life[i] = P.life[j]; P.max[i] = P.max[j]; P.s0[i] = P.s0[j]; P.s1[i] = P.s1[j]; P.g[i] = P.g[j]; P.c2has[i] = P.c2has[j]; P.dr[i] = P.dr[j]; P.ra[i] = P.ra[j]; P.h[i] = P.h[j]; P.sd[i] = P.sd[j]; P.wr[i] = P.wr[j];
         }
         continue;
       }
@@ -746,7 +758,7 @@
       if (P.dr[i] > 0) {      // 煙は風で流れる（ゲームの時間で WIND_V m/秒。ゆらぎは風と直角に、風に沿った位置と時刻でゆっくり変わる）
         const along = (P.x[i * 3] * WIND.ux + P.x[i * 3 + 2] * WIND.uz), g = WIND_SWAY * (Math.sin(along / 260 + windT / 25) + 0.6 * Math.sin(along / 110 - windT / 17 + 1.7));
         const age = P.max[i] - P.life[i], calm = P.ra[i] > 0 ? Math.min(1, age * Math.max(1, wTs) / SMOKE_TAU / 0.8) : 1;      // 煙突を出てすぐは勢いがあるので風に流されにくい（仮の値）
-        const k = wTs * dt * calm;      // 艦の位置と同じく実寸（m）で動かす（艦の大きさの倍率は掛けない）
+        const k = wTs * dt * calm * (P.wr[i] ? 0.5 + 1.1 * P.sd[i] : 1);      // 残る砲煙は、塊ごとに流される速さを変えて、風の向きに引き伸ばす      // 艦の位置と同じく実寸（m）で動かす（艦の大きさの倍率は掛けない）
         P.x[i * 3] += (WIND.ux * WIND_V - WIND.uz * g) * k; P.x[i * 3 + 2] += (WIND.uz * WIND_V + WIND.ux * g) * k;
       }
       if (P.x[i * 3 + 1] < 0 && P.g[i] > 0) P.x[i * 3 + 1] = 0;
@@ -756,7 +768,8 @@
     for (i = 0; i < P.n; i++) {
       const t = 1 - P.life[i] / P.max[i];
       pa[i * 3] = P.x[i * 3]; pa[i * 3 + 1] = P.x[i * 3 + 1]; pa[i * 3 + 2] = P.x[i * 3 + 2];
-      sa[i] = (P.s0[i] + (P.s1[i] - P.s0[i]) * t) * (P.h[i] ? -1 : 1);      // 縁のはっきりした粒は、大きさを負の数にして材質へ知らせる      // 大きさは寿命に比例して太る（煙の帯は、折れ目では煙突の太さの2〜3倍で、後ろへ行くほどゆっくり太る）
+      P.wa[i] = P.wr[i] ? P.wr[i] * (0.001 + 0.999 * t) : 0;
+      sa[i] = (P.s0[i] + (P.s1[i] - P.s0[i]) * (P.wr[i] ? 1 - Math.pow(1 - t, 2.5) : t)) * (P.h[i] ? -1 : 1);      // 縁のはっきりした粒は、大きさを負の数にして材質へ知らせる      // 大きさは寿命に比例して太る（煙の帯は、折れ目では煙突の太さの2〜3倍で、後ろへ行くほどゆっくり太る）
       // 色の変化は t の前半で素早く進める（tc）。煙は出てすぐ薄れ始め、寿命の後半はほぼ終了色のまま、長く薄い帯として残るように
       if (P.c2has[i]) { const tc = Math.min(1, t * 2.4); ca[i * 4] = P.c[i * 4] + (P.c2[i * 3] - P.c[i * 4]) * tc; ca[i * 4 + 1] = P.c[i * 4 + 1] + (P.c2[i * 3 + 1] - P.c[i * 4 + 1]) * tc; ca[i * 4 + 2] = P.c[i * 4 + 2] + (P.c2[i * 3 + 2] - P.c[i * 4 + 2]) * tc; }
       else { ca[i * 4] = P.c[i * 4]; ca[i * 4 + 1] = P.c[i * 4 + 1]; ca[i * 4 + 2] = P.c[i * 4 + 2]; }
@@ -780,11 +793,11 @@
         let nearA = 1;
         if (CFG.shellCap) { const me = camera.matrixWorldInverse.elements, dd = Math.max(1, -(me[2] * pa[n * 3] + me[6] * pa[n * 3 + 1] + me[10] * pa[n * 3 + 2] + me[14])), mx = 0.025 * 2 * Math.tan(camera.fov * DEG / 2) * dd;      // dd は画面の奥行き（シェーダーが大きさを割る値と同じ）
         if (sa[n] > mx) sa[n] = mx; nearA = clamp(dd / (60 * S3), 0.3, 1); }
-        ca[n * 4] = 1; ca[n * 4 + 1] = 0.97 - 0.2 * q - 0.15 * f; ca[n * 4 + 2] = 0.88 - 0.38 * q - 0.2 * f; ca[n * 4 + 3] = (0.7 + 0.3 * q) * (1 - 0.8 * f) * nearA;
+        P.wa[n] = 0; ca[n * 4] = 1; ca[n * 4 + 1] = 0.97 - 0.2 * q - 0.15 * f; ca[n * 4 + 2] = 0.88 - 0.38 * q - 0.2 * f; ca[n * 4 + 3] = (0.7 + 0.3 * q) * (1 - 0.8 * f) * nearA;
         n++;
       }
     }
-    pPos.needsUpdate = pSize.needsUpdate = pCol.needsUpdate = pSeed.needsUpdate = true;
+    pPos.needsUpdate = pSize.needsUpdate = pCol.needsUpdate = pSeed.needsUpdate = pWear.needsUpdate = true;
     pGeo.setDrawRange(0, particlesHide ? 0 : n);
   }
 
@@ -1150,6 +1163,7 @@
       const dx = t.x - s.x, dz = t.z - s.z, d = hypot(dx, dz) || 1, vx = dx / d * 60 * S, vz = dz / d * 60 * S;
       emit(x0, y0, z0, vx * 0.2, 0, vz * 0.2, 0.16, 26 * vs * S, 40 * vs * S, 1, 0.82, 0.45, 1);
       { const [lt, vk] = smokeTs(rand(1.6, 2.6) * (0.45 + 0.75 * vs)); const vw = Math.pow(vs, 1.3); emit(x0, y0, z0, vx * 0.5 * vk, 6 * S * vk, vz * 0.5 * vk, lt, 14 * vw * S, 46 * vw * S, 0.74, 0.7, 0.62, 0.5); }      // 砲煙（大きさ vs^1.3、残る長さ 0.45+0.75vs 倍。仮の値）（寿命はゲームの時間。smokeTs）
+      gunSmoke(x0, y0, z0, dx / d, dz / d, vs);
     }
     sfx(big ? 'main' : 'sec', s.x, s.z, big ? 0.7 + 0.3 * pow : 0.6, cal);
   }
@@ -1611,6 +1625,7 @@
         const m = tilted(s, muzzle(w, isGun, k)), x0 = s.x + S * (m.x * ct - m.z * st), z0 = s.z + S * (m.x * st + m.z * ct), y0 = m.y * S, ph = (isGun ? w.aim : w.rest + w.a) + s.th, sz = big ? (20 + ((w.pow ?? 1) - 0.3) / 0.7 * 10) / 30 : 0.5;      // 本体の fire と同じ口径の倍率（30cm=1、15cm=0.5）
         emit(x0, y0, z0, Math.cos(ph) * 12 * S, 0, Math.sin(ph) * 12 * S, 0.16, 26 * sz * S, 40 * sz * S, 1, 0.82, 0.45, 1);
         emit(x0, y0, z0, Math.cos(ph) * 30 * S, 6 * S, Math.sin(ph) * 30 * S, rand(1.6, 2.6) * (0.45 + 0.75 * sz), 14 * Math.pow(sz, 1.3) * S, 46 * Math.pow(sz, 1.3) * S, 0.74, 0.7, 0.62, 0.5);
+        gunSmoke(x0, y0, z0, Math.cos(ph), Math.sin(ph), sz);
       }
       sfx(big ? 'main' : 'sec', s.x, s.z, big ? 0.9 : 0.6, (big ? (20 + ((w.pow ?? 1) - 0.3) / 0.7 * 10) : 15));
     };
