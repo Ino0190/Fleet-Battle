@@ -321,6 +321,7 @@ class HullForm:
         self.fc_from = fc["from"] if fc else None
         self.Dtop = fc["top"] if fc else D                              # 船首での甲板の高さ
         self.fck = fc.get("tumble", 1.0) if fc else 1.0
+        self.curve = defn.get("side_curve")                             # 舷側の丸み（下の w を見る）。書いていない艦は、まっすぐ倒す
         b, st, T = defn["bow"], defn["stern"], self.T
         self.rw, self.rake, self.rd, self.keel = b["ram"], max(b.get("rake", 0), 0.006), b["depth"], b.get("keel", 0.08)
         self.over, self.cut = st["over"], st.get("cut", 0.075)
@@ -399,6 +400,14 @@ class HullForm:
             shape, vf = sw + (self._dk(u) - sw) * t, 1 + (self.tum - 1) * t
             if y > D and self.Dtop > D:
                 vf = self.tum * (1 + (self.fck - 1) * min(1.0, (y - D) / (self.Dtop - D)))
+            if self.curve:
+                # 水面の近くはふくらんだまま立ち、上ほど強く内へ丸く倒れる（tumble は上の縁での割合のまま。指数が大きいほど、上で急に倒れる）。
+                # 一段高い前甲板の所は、低い甲板で折らずに、前甲板の縁まで1本の曲線にする。切り替わりは前後に 0.1 の長さでなじませる
+                vf = 1 + (self.tum - 1) * t ** self.curve
+                if self.fc_from:
+                    s = max(0.0, min(1.0, (f - self.fc_from + 0.1) / 0.1))
+                    s = 1.0 if y > D else s * s * (3 - 2 * s)
+                    vf += s * (1 + (self.tum * self.fck - 1) * min(1.0, y / self.Dtop) ** self.curve - vf)
         else:
             q = min(1.0, -y / max(1e-6, -self.bot(f)))
             shape, vf = sw, (1 - 0.08 * q if q <= 0.5 else 0.96 - 0.72 * (q - 0.5))
@@ -428,7 +437,8 @@ class HullForm:
         else:
             y1, y2 = yb + (yt - yb) / 3, yb + 2 * (yt - yb) / 3
         ys = [yb, y1, y2, yt]
-        ys = [a + (b - a) * k / 2 for a, b in zip(ys, ys[1:]) for k in range(2)] + [yt]     # 各帯を2つに分けて7つの高さ（船底の丸みと舷側の倒れを折れ線に見せない）
+        nb = [2, 2, 5 if self.curve else 2]      # 丸みのある舷側は、水面から上を5つに分ける
+        ys = [a + (b - a) * k / n for a, b, n in zip(ys, ys[1:], nb) for k in range(n)] + [yt]     # 各帯を2つに分けて7つの高さ（船底の丸みと舷側の倒れを折れ線に見せない）
         lv = [(self.w(f, y), round(y, 1)) for y in ys]
         return [(-lv[0][0], lv[0][1])] + lv + [(-wd, y) for wd, y in reversed(lv[1:])]
 
@@ -803,7 +813,11 @@ def build(defn):
         ids = []
         for f in hi:
             ft = max(D + 3, min(top, hf.bow_top(f)))
-            pts = [(-hf.w(f, D), D - 2), (hf.w(f, D), D - 2), (hf.w(f, ft), ft), (-hf.w(f, ft), ft)]
+            if hf.curve:                       # 丸みのある舷側: 前甲板の段も、間の高さで幅を取る
+                lv = [(hf.w(f, D - 2), D - 2)] + [(hf.w(f, y_), y_) for y_ in (round(D + (ft - D) * k / 3, 1) for k in range(4))]
+                pts = [(-a, b) for a, b in reversed(lv)][-1:] + lv + [(-a, b) for a, b in reversed(lv[1:])]
+            else:
+                pts = [(-hf.w(f, D), D - 2), (hf.w(f, D), D - 2), (hf.w(f, ft), ft), (-hf.w(f, ft), ft)]
             r = cmd("sketch.create", {"plane": "side", "offset": X(f), "shapes": [{"type": "poly", "pts": [list(q) for q in pts], "closed": True}]})
             ids.append(r["result"]["sketchId"])
         for i in range(len(ids) - 1):
