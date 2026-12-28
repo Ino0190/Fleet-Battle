@@ -81,12 +81,17 @@ def sup_rows(f0, f1, hw, end=0.6, taper=0.03):
 
 # ボロジノ級の中央の高い壁（追加の直し6）。_BORO_ROWS: 上の段（9.6〜12.5m）。hw は壁の片幅で、壁は前後の副砲塔の所で切れ、その前後は細い首（片幅 3.0m）。
 # _BORO_LOW: 下の段（6.1〜9.6m）。後甲板の前の端から、舷側いっぱいの前甲板が始まる所まで。後ろの端は、下の縁を上の縁にそろえて閉じる。前の端は、船体の幅に合わせて少し絞り、前甲板の舷側へつなぐ
-_BORO_LOW = lambda hw: [(0.245, 78), (0.2465, hw), (0.74, hw), (0.78, hw - 3.5)]
+# 追加の直し9（2026-12-28。井内さん「この側面が平面なのがおかしい。下の細い廊下みたいなところから日本の城の石垣のようなカーブで上にいくほど直角になるイメージ」）:
+#   壁は、廊下の付け根（片幅 8.55m）で大きく寝て、上へ行くほど立ち、屋根（6.9m）で垂直になる。6.1〜12.5m を1本の曲線にし、9.6m では片幅 7.2m。
+#   前の端（f 0.70〜0.78）は、付け根を前甲板の舷側の幅へ寄せて、廊下が細くなって消える。付け根の幅と曲がりの強さ（_BORO_BATTER の "exp"）は仮
+_BORO_LOW = lambda foot: [(0.245, 71.9), (0.2465, 85.5 if foot else 71.9), (0.70, 85.5 if foot else 71.9), (0.72, 85 if foot else 72.4),
+                          (0.74, 84.5 if foot else 73.2), (0.76, 84.5 if foot else 74), (0.78, 85.3 if foot else 74.8)]
+_BORO_BATTER = {"y0": 61, "y1": 125, "exp": 2.2, "join": (0.70, 0.78)}
 _BORO_ROWS = lambda hw: [(0.218, 30), (0.297, 30), (0.2985, hw), (0.6735, hw), (0.675, 30), (0.76, 30)]
 _BORO_NOTCH = [(0.272, 48, 29.5), (0.535, 86, 30), (0.700, 48, 29.5)]
 
 
-def notched(rows, length, notches):
+def notched(rows, length, notches, edge=False):
     """上部構造を上から見た形 [(f, 片幅), ...] を、砲塔のまわりの丸いへこみ [(砲塔の f, 中心線からの距離, 半径), ...] で削る（左右対称）。
     砲塔が上部構造の角に食い込む艦（ボロジノ級の前後の副砲塔）で、砲塔が回れるように壁を円弧に引っ込める"""
     import math
@@ -98,6 +103,8 @@ def notched(rows, length, notches):
     xs = {round(f * length, 2) for f, _ in rows}
     for f, z, r in notches:
         xs |= {round(f * length + r * q, 2) for q in (-1, -0.92, -0.75, -0.5, -0.25, 0, 0.25, 0.5, 0.75, 0.92, 1)}
+        if edge:                 # へこみの縁のすぐ外にも点を置く（壁の付け根がへこみの縁より外へ出ている所で、縁から先が遠くまで斜めにならない）
+            xs |= {round(f * length + r * q, 2) for q in (-1.03, 1.03)}
     out = []
     for x in sorted(xs):
         w = at(x)
@@ -394,10 +401,10 @@ SHIPS = {
         #   壁と舷の間の棚に、頭が曲がる太い吊り柱と吊った短艇がある（オリョール 1904年）。前は、後ろの主砲塔の前（f 0.29）から艦首まで、舷側いっぱいに高いままだった。
         #   段の位置 f 0.73 は、斜めの写真と Brassey 1906 の図からの読みで、確かさは中（±0.03）。段の所の下がる曲線は入れていない（直角の段）
         "forecastle": {"from": 0.78, "top": 96, "tumble": 0.93},
-        "lower_tier": {"rows": notched(_BORO_LOW(78), 1210, _BORO_NOTCH[1:2]), "skirt": notched(_BORO_LOW(83), 1210, _BORO_NOTCH[1:2]), "base": 61, "top": 96},
+        "lower_tier": {"rows": notched(_BORO_LOW(False), 1210, _BORO_NOTCH[1:2], True), "skirt": notched(_BORO_LOW(True), 1210, _BORO_NOTCH[1:2], True), "base": 61, "top": 96, "batter": _BORO_BATTER},
         # 追加の直し（2026-12-26。井内さん「副砲は砲塔だから、船体側を削っておかないと旋回できないのではないか」）: 前後の副砲塔（半径2.6m、中心線から4.8m）は上部構造の壁（片幅3.0m）に 0.8m 食い込んでいた。
         #   壁を、砲塔の中心から半径2.95mの円弧に引っ込めた（Brassey 1906 の上面図で、上部構造の輪郭が砲塔の円に沿って切り欠かれている）。中央の副砲塔は、船体の側を "recess" で丸く削った
-        "superstructure": {"rows": notched(_BORO_ROWS(72), 1210, _BORO_NOTCH), "skirt": {"rows": notched(_BORO_ROWS(78), 1210, _BORO_NOTCH), "y0": 96},
+        "superstructure": {"rows": notched(_BORO_ROWS(69), 1210, _BORO_NOTCH), "skirt": {"rows": notched(_BORO_ROWS(71.9), 1210, _BORO_NOTCH), "y0": 96, "batter": _BORO_BATTER},
                            "base": 61, "top": 125},   # 追加の直し6: 上の段の壁（9.6m で片幅 7.8m、屋根 12.5m で 7.2m）と、後甲板から立つ細い首（f 0.218〜）。下の段（6.1〜9.6m）は "lower_tier"
         "turrets": [
             # 形の作り替え2回目（2026-12-25）: audit/ref/suvorov/w_alex3_reval1904.jpg（1904年）で、主砲の砲室は前が平らな面で横と後ろが丸い箱（"flat_front"）、

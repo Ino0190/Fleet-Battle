@@ -972,19 +972,31 @@ def build(defn):
         cambered_deck([(X(f), hw - 5) for f, hw in sup["rows"]], S)
     # 上ほど内へ丸く倒れる壁（ボロジノ級。井内さん「舷側が、甲板で一旦廊下みたいに細い部分があってからさらに内側でカーブしながら舷側が高いところまで行く」）。
     # 垂直な壁（上の縁の形）の外に、下の縁の形から上の縁の形へ丸く倒れる面を足す。2つの形は同じ f の並び。書いた艦だけに効く
-    def skirt_(rb_, rt_, ya0_, ya1_, cv_):
+    # bt_（"batter": {"y0", "y1", "exp", "join"}）を書くと、城の石垣のように、付け根（y0）で寝て上へ行くほど立ち、y1 で垂直になる1本の曲線にする。
+    # "join": (f, f) の間で、前甲板の舷側の丸み（外へふくらむ）へ少しずつ変えてつなぐ
+    def skirt_(rb_, rt_, ya0_, ya1_, cv_, bt_=None):
         assert [f for f, _ in rb_] == [f for f, _ in rt_], "skirt の rows は、壁の rows と同じ f の並びにする"
         lv_ = [(ya0_, 1.0), ((ya0_ + ya1_) / 2, cv_), (ya1_, 0.0)]
+        kf_ = lambda f, k: k
+        if bt_:
+            g_ = lambda y: max(0.0, 1 - (y - bt_["y0"]) / (bt_["y1"] - bt_["y0"])) ** bt_["exp"]
+            g0_, g1_ = g_(ya0_), g_(ya1_)
+            n_ = max(3, round((ya1_ - ya0_) / 6))
+            lv_ = [(ya0_ + (ya1_ - ya0_) * i_ / n_, i_ / n_) for i_ in range(n_ + 1)]
+            j0_, j1_ = bt_.get("join", (9, 10))
+            def kf_(f, h):
+                s_ = max(0.0, min(1.0, (f - j0_) / (j1_ - j0_)))
+                return (1 - s_) * (g_(ya0_ + (ya1_ - ya0_) * h) - g1_) / (g0_ - g1_) + s_ * (1 - h ** 1.2)
         tris_ = []
         for sd in (1, -1):
             for (fa_, wa_), (fb_, wb_), (_, ta_), (_, tb_) in zip(rb_, rb_[1:], rt_, rt_[1:]):
                 if wa_ - ta_ < 0.05 and wb_ - tb_ < 0.05:
                     continue
                 for (ya_, ka_), (yb_, kb_) in zip(lv_, lv_[1:]):
-                    p00 = [X(fa_), ya_, sd * (ta_ + (wa_ - ta_) * ka_)]
-                    p10 = [X(fb_), ya_, sd * (tb_ + (wb_ - tb_) * ka_)]
-                    p11 = [X(fb_), yb_, sd * (tb_ + (wb_ - tb_) * kb_)]
-                    p01 = [X(fa_), yb_, sd * (ta_ + (wa_ - ta_) * kb_)]
+                    p00 = [X(fa_), ya_, sd * (ta_ + (wa_ - ta_) * kf_(fa_, ka_))]
+                    p10 = [X(fb_), ya_, sd * (tb_ + (wb_ - tb_) * kf_(fb_, ka_))]
+                    p11 = [X(fb_), yb_, sd * (tb_ + (wb_ - tb_) * kf_(fb_, kb_))]
+                    p01 = [X(fa_), yb_, sd * (ta_ + (wa_ - ta_) * kf_(fa_, kb_))]
                     tris_ += (p00 + p11 + p10 + p00 + p01 + p11) if sd > 0 else (p00 + p10 + p11 + p00 + p11 + p01)
         PART_MESH.append(("sup", "sup", tris_))
     # "lower_tier": {"rows", "skirt", "base", "top", "curve"}: 上部構造の下の段。甲板（"base"）から "top" まで立つ壁で、上に木の甲板。"skirt" は下の縁の形
@@ -993,11 +1005,11 @@ def build(defn):
         vpoly("sup", sym_plan([(X(f), hw) for f, hw in lt_["rows"]]), lt_["base"], lt_["top"])
         cambered_deck([(X(f), hw - 5) for f, hw in lt_["rows"]], lt_["top"])
         if lt_.get("skirt"):
-            skirt_(lt_["skirt"], lt_["rows"], lt_["base"], lt_["top"], lt_.get("curve", 0.7))
+            skirt_(lt_["skirt"], lt_["rows"], lt_["base"], lt_["top"], lt_.get("curve", 0.7), lt_.get("batter"))
     # 上部構造の "skirt": {"rows", "y0", "curve"}: 高さ y0 での壁の形（屋根では上部構造の "rows" の形）
     sk_ = sup.get("skirt")
     if sk_:
-        skirt_(sk_["rows"], sup["rows"], sk_["y0"], S, sk_.get("curve", 0.6))
+        skirt_(sk_["rows"], sup["rows"], sk_["y0"], S, sk_.get("curve", 0.6), sk_.get("batter"))
     # "ext": [(後ろの端 f, 前の端 f, 片幅, 下の端の高さ), ...]: 屋根の床（テラス）が、その範囲だけ左右へ張り出す（ニコライ1世。井内さん「テラスは後部や左右の舷側で飛び出てたり、凸型になってたりする」）。
     # 張り出しは下の端の高さから屋根までの箱で、上に木の床、外の3辺に低い鉄の壁。書いた艦だけに効く
     for e0_, e1_, ehw_, ey_, *epost_ in sup.get("ext", ()):
