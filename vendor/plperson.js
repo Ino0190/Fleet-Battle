@@ -110,8 +110,18 @@
     if (headShape) return headShape;
     const A = 0.106, B = 0.094, HT = 0.112, HB = 0.148, S = 0.036, geo = new THREE.SphereGeometry(1, 32, 24), pos = geo.getAttribute('position');
     for (let i = 0; i < pos.count; i++) { const ux = pos.getX(i), uy = pos.getY(i), uz = pos.getZ(i);
-      if (uy >= 0) { pos.setXYZ(i, ux * A, uy * HT, uz * B); continue; }
-      const t = Math.min(1, -uy), e = 1 - 0.28 * t * t; pos.setXYZ(i, ux * A * e + S * Math.pow(t, 1.6), -HB * t, uz * B * e); }      // 下半分: 下へ細くしながら、先を前へずらす
+      const t = Math.max(0, -uy), e = 1 - 0.28 * t * t;
+      const y = uy * (uy >= 0 ? HT : HB), z = uz * B * e;
+      let x = ux * A * e + S * Math.pow(t, 1.6);
+      if (ux > 0) {
+        // 同じ頭の面で鼻梁・鼻先・眼窩・頬・顎をつなぐ。単位は m。
+        const relief = (cz, cy, rz, ry) => Math.exp(-(((Math.abs(z) - cz) / rz) ** 2 + ((y - cy) / ry) ** 2));
+        x += ux * (0.019 * relief(0, -0.016, 0.015, 0.042) + 0.026 * relief(0, -0.040, 0.018, 0.015)
+          - 0.009 * relief(0.035, 0.001, 0.018, 0.012) + 0.010 * relief(0.05, -0.034, 0.024, 0.023)
+          + 0.008 * relief(0, -0.112, 0.032, 0.018));
+      }
+      pos.setXYZ(i, x, y, z);
+    }
     return headShape = weld(geo);
   }
   // 手: 雰囲気だけの形(井内さん「人の手は作れる？雰囲気でいい」)。指 4 本をまとめた平たい板(ミトン)と、親指。指は動かない。
@@ -146,7 +156,17 @@
         'float plL = min(plS, plA < 1.15 ? plF : 0.032);\n' +                                                  // 耳の上は、耳のすぐ上を回る
         'if (plA > 1.72) plL = plNape + (0.032 - plNape) * (1. - smoothstep(1.72, 2.02, plA)) - 0.008 * smoothstep(2.3, 3.14, plA);\n' +   // 耳の後ろを回って下り、えり足は真ん中が少し低い
         'float plD = vHeadP.y - plL, plW = max(fwidth(plD), 1e-5);\n' +
-        'diffuseColor.rgb = mix(diffuseColor.rgb, plHair, smoothstep(-plW, plW, plD));'); };
+        `if (vHeadP.x > 0.05) {
+          vec2 eye = vec2((abs(vHeadP.z) - 0.034) / 0.013, (vHeadP.y + 0.002) / 0.004);
+          float lid = 1. - smoothstep(.65, 1.35, length(eye));
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.47,.37,.30), lid * .75);
+          diffuseColor.rgb = mix(diffuseColor.rgb, plHair, lid * (1. - smoothstep(.18,.50,abs(eye.x))) * .85);
+          float brow = length(vec2(eye.x * .76, (vHeadP.y - .011 + .003 * eye.x * eye.x) / .003));
+          diffuseColor.rgb = mix(diffuseColor.rgb, plHair, .63 * (1. - smoothstep(.6,1.4,brow)));
+          float mouth = length(vec2(vHeadP.z / .024, (vHeadP.y + .083 - .002 * cos(vHeadP.z * 120.)) / .0028));
+          diffuseColor.rgb *= 1. - vec3(.23,.43,.40) * (1. - smoothstep(.5,1.35,mouth));
+        }
+        diffuseColor.rgb = mix(diffuseColor.rgb, plHair, smoothstep(-plW, plW, plD));`); };
     m.customProgramCacheKey = () => 'plHeadPaint'; return m;
   }
   // 靴: 上半分の球を、長さ 27 cm・幅 12〜13 cm に伸ばし、かかとの側を高く(9.5 cm)、つま先の側を低く(5.5 cm)する。足首(半径 5.2 cm)より幅を広くして、ズボンの裾から靴が見えるようにする(井内さん「靴も丸みをつけたいね」)。底は y=0、足首の真下が原点

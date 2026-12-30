@@ -35,7 +35,12 @@
   .bar i{display:block;height:100%;background:var(--hp);border-radius:2px;transition:width .25s}
   .bar i.low{background:var(--hp-low)} .bar i.crit{background:var(--hp-crit)}
   .guns{display:none;grid-column:1 / span 2;margin:0 0 2px;font-size:11px;color:var(--sub);gap:8px;white-space:nowrap;font-variant-numeric:tabular-nums}
-  .ship.detail .guns{display:flex}
+  .ship.detail .guns{display:flex;flex-wrap:wrap;gap:0 6px}
+  .ship .volley,.ship .officers{grid-column:1/-1;font-size:11px;line-height:1.35;color:var(--sub)}
+  .ship .volley{display:none}
+  .ship.detail .volley:not([hidden]){display:block}
+  .ship .officers{color:var(--accent)}
+  #demoFire{color:var(--text);background:#222832;border:1px solid #5a6069;border-radius:5px;padding:6px;font:inherit}
   .guns b{color:var(--text);font-weight:600}
   .ld{display:inline-block;width:26px;height:4px;margin-left:5px;border-radius:2px;background:rgba(255,255,255,.16);vertical-align:2px;overflow:hidden}
   .ld i{display:block;height:100%;background:var(--sub)}
@@ -259,7 +264,7 @@
 
 <div id="gallery" class="panel"><div id="galleryList"></div></div>
 <div id="facts" class="panel"><div id="factName"></div><div id="factRows"></div></div>
-<div id="viewBar"><div id="viewSeg" class="panel seg"><button type="button" data-v="out" class="on">外から</button><button type="button" data-v="low">水面から</button><button type="button" data-v="bridge">艦橋に立つ</button></div><button id="gunBtn" class="panel" type="button" aria-pressed="false">砲を動かす</button><button id="viewBack" class="panel" type="button">戻る</button></div>
+<div id="viewBar"><div id="viewSeg" class="panel seg"><button type="button" data-v="out" class="on">外から</button><button type="button" data-v="low">水面から</button><button type="button" data-v="bridge">艦橋に立つ</button></div><button id="gunBtn" class="panel" type="button" aria-pressed="false">砲を動かす</button><select id="demoFire" aria-label="鑑賞時の発砲" hidden><option value="salvo">斉射</option><option value="free">各砲ごと</option></select><button id="viewBack" class="panel" type="button">戻る</button></div>
 <div id="crew"></div>
 <div id="bino"></div>
 <div id="bridgeBar"><button id="allBtn" class="panel phone" type="button">全体へ戻る</button><button id="bridgeBtn" class="panel" type="button">艦橋に立つ</button><button id="binoBtn" class="panel" type="button">双眼鏡</button></div>

@@ -257,6 +257,7 @@
   const SPOT = { base: 0.55, span: 0.9, salvoMain: 0.2, salvoSec: 0.12, single: 0.012, ownTurn: 0.004, targetTurn: 0.003 };
   // 艦隊行動の調整値（時間はゲームの秒）。史実の数字ではない。
   const CMD = {
+    captainGap: 75,           // 艦長の代行が操艦指示を受け始めるまで（ゲーム秒）
     gap: 300,                 // 旗艦を失ってから、次の艦が指揮を引き継ぐまで
     jamP: 0.05,               // 主砲の弾が1発当たったときに、舵が壊れる割合
     jamT: [180, 300],         // 舵が壊れている時間
@@ -661,9 +662,10 @@
 
   // 煙・水柱・砲火・砲弾（点の粒をまとめて1回で描く）
   const PMAX = 14000;
+  let firstShellPoint = 0;
   const P = {
     n: 0, x: new Float32Array(PMAX * 3), v: new Float32Array(PMAX * 3), life: new Float32Array(PMAX), max: new Float32Array(PMAX),
-    s0: new Float32Array(PMAX), s1: new Float32Array(PMAX), c: new Float32Array(PMAX * 4), g: new Float32Array(PMAX),
+    firstDt: new Float32Array(PMAX), s0: new Float32Array(PMAX), s1: new Float32Array(PMAX), c: new Float32Array(PMAX * 4), g: new Float32Array(PMAX),
     c2: new Float32Array(PMAX * 3), c2has: new Float32Array(PMAX),
     dr: new Float32Array(PMAX), ra: new Float32Array(PMAX), h: new Float32Array(PMAX), sd: new Float32Array(PMAX), wr: new Float32Array(PMAX), wa: new Float32Array(PMAX),      // wr: 1なら薄れるにつれて掠れる粒（砲煙）、wa: 今の掠れ具合（0〜1）      // h: 1なら縁のはっきりした粒（水しぶきの滴。煙のようにぼやけない）
       // ra: 出てから濃さが上がり切るまでの秒（実時間）。0なら寿命の1/8（今までどおり）      // 空気の抵抗の強さ（1/秒、実時間）。速さが毎秒この割合で減る（指数的な減衰）。0なら今までどおり減らない（煙だけが使う）      // 終了時の色（煙: 根元の濃い黒→先の薄い灰色。c2has=0なら今までどおり色は変わらない）
@@ -701,12 +703,12 @@
   scene.add(points);
 
   // c2（終了時の色 [r,g,b]）を渡すと、粒の色が寿命のあいだに r,g,b から c2 へ変わる（煙: 根元の濃い黒→先の薄い灰色）。省略時は今までどおり色は変わらない
-  function emit(x, y, z, vx, vy, vz, life, s0, s1, r, g, b, a, grav = 0, c2 = null, dr = 0, ra = 0, hard = 0, wear = 0) {
+  function emit(x, y, z, vx, vy, vz, life, s0, s1, r, g, b, a, grav = 0, c2 = null, dr = 0, ra = 0, hard = 0, wear = 0, firstDt = -1) {
     if (P.n >= PMAX - 600) return;
     const i = P.n++;
     P.x[i * 3] = x; P.x[i * 3 + 1] = y; P.x[i * 3 + 2] = z;
     P.v[i * 3] = vx; P.v[i * 3 + 1] = vy; P.v[i * 3 + 2] = vz;
-    P.life[i] = P.max[i] = life; P.s0[i] = s0; P.s1[i] = s1; P.g[i] = grav; P.dr[i] = dr; P.ra[i] = ra; P.h[i] = hard; P.sd[i] = Math.random(); P.wr[i] = wear;
+    P.firstDt[i] = firstDt; P.life[i] = P.max[i] = life; P.s0[i] = s0; P.s1[i] = s1; P.g[i] = grav; P.dr[i] = dr; P.ra[i] = ra; P.h[i] = hard; P.sd[i] = Math.random(); P.wr[i] = wear;
     P.c[i * 4] = r; P.c[i * 4 + 1] = g; P.c[i * 4 + 2] = b; P.c[i * 4 + 3] = a;
     if (c2) { P.c2[i * 3] = c2[0]; P.c2[i * 3 + 1] = c2[1]; P.c2[i * 3 + 2] = c2[2]; P.c2has[i] = 1; } else P.c2has[i] = 0;
   }
@@ -727,28 +729,40 @@
   //   寿命を実時間のままにすると、画面の煙の量が速さの倍に増え、20倍の戦闘では海の上がもやのようになっていた。
   //   寿命を 1/速さ にし、速さは同じ倍だけ上げて、ゲームの時間で見た形（上がる高さ・広がり）をそろえる。ただし実時間で0.2秒より短くはしない（一瞬で消えて見えないので。仮の値）
   const smokeTs = l => { const lt = Math.max(0.2, l / Math.max(1, CFG.timeScale)); return [lt, l / lt]; };
-  // 残る砲煙: 砲口から噴き出してすぐ勢いを失い、その場に漂って、広がりながら掠れ、風（WIND）に流れて消える。艦は先へ進むので、煙は後ろに取り残される。
-  //   dx,dz: 撃った向き（長さ1）、vs: 口径の倍率（30cm=1）。残る長さはゲームの時間で 主砲約80〜115秒、副砲約35〜50秒。無煙火薬なので薄い黄褐色から灰色にする。長さ・大きさ・濃さは見た目で決めた仮の値
-  const GUN_SMOKE = { life: [18, 80], tau: 1.6, a: [0.2, 0.4] };
-  function gunSmoke(x, y, z, dx, dz, vs) {
-    const S = CFG.shipScale, ts = Math.max(1, CFG.timeScale), vw = Math.pow(vs, 1.3), G = GUN_SMOKE;
-    const m = vs > 0.6 ? (phone() ? 4 : 7) : (phone() ? 1 : 2);
-    for (let j = 0; j < m; j++) {      // 砲口から先へ、大きさと届く所のちがう塊を並べる。先の塊ほど大きい
-      const u = (j + rand(0.3, 1)) / m, lt = Math.max(0.5, (G.life[0] + G.life[1] * vw) * rand(0.55, 1.15) / ts), v = (8 + 30 * u) * vw * S * ts, sp = rand(-0.22, 0.22);
-      emit(x, y, z, (dx - dz * sp) * v, rand(-1, 4.5) * S * ts * vw, (dz + dx * sp) * v, lt, (6 + 7 * u) * vw * S, rand(26, 58) * vw * S, 0.8, 0.75, 0.65, (G.a[0] + (G.a[1] - G.a[0]) * vw) * rand(0.6, 1), 0, [0.7, 0.71, 0.71], ts / G.tau, Math.min(0.15, 0.6 / ts), 0, 1);
+  // 戦闘・鑑賞に共通の画面演出。発光、密な噴き出し、風にほどける煙の順。数値は見た目用。
+  function gunSmoke(x, y, z, angle, elevation, size) {
+    const dx = Math.cos(angle), dz = Math.sin(angle), lift = Math.sin(elevation);
+    const scale = CFG.shipScale, width = scale * Math.pow(size, 1.2);
+    emit(x, y, z, dx * 11 * width, lift * 11 * width, dz * 11 * width,
+      0.12, 6 * width, 15 * width, 1, 0.84, 0.52, 0.95);
+    const [coreLife, coreSpeed] = smokeTs(2.0 + size);
+    const jet = 20 * width * coreSpeed;
+    emit(x, y, z, dx * jet, (lift + 0.08) * jet, dz * jet, coreLife,
+      3 * width, 18 * width, 0.73, 0.72, 0.69, 0.73, 0, [0.58, 0.60, 0.62], 1.3 * coreSpeed, 0.025, 0, 1);
+    const count = size > 0.6 ? (phone() ? 4 : 7) : (phone() ? 1 : 2);
+    for (let i = 0; i < count; i++) {
+      const u = (i + 0.5) / count, spread = rand(-0.16, 0.16) * u;
+      const [life, speed] = smokeTs((14 + 38 * size) * rand(0.72, 1.24));
+      const forward = (8 + 19 * u) * width * speed;
+      emit(x, y, z, (dx - dz * spread) * forward, lift * forward + (2 + 3 * u) * width * speed,
+        (dz + dx * spread) * forward, life, (3 + 4 * u) * width, (19 + 16 * u) * width,
+        0.69, 0.68, 0.65, rand(0.25, 0.4), 0, [0.72, 0.75, 0.77], speed / 1.15, 0.06 / speed, 0, 1);
     }
   }
-  function updateParticles(dt) {
-    const wTs = Math.max(0, CFG.timeScale); windT += dt * wTs;
+  function updateParticles(frameDt) {
+    const wTs = Math.max(0, CFG.timeScale); windT += frameDt * wTs;
     let i = 0;
     while (i < P.n) {
+      // このコマの途中で煙突を出た粒は、そのときからの経過時間だけ進める。
+      const dt = P.firstDt[i] >= 0 ? P.firstDt[i] : frameDt;
+      P.firstDt[i] = -1;
       P.life[i] -= dt;
       if (P.life[i] <= 0) {            // 最後の粒を詰める
         const j = --P.n;
         if (i !== j) {
           for (let k = 0; k < 3; k++) { P.x[i * 3 + k] = P.x[j * 3 + k]; P.v[i * 3 + k] = P.v[j * 3 + k]; P.c2[i * 3 + k] = P.c2[j * 3 + k]; }
           for (let k = 0; k < 4; k++) P.c[i * 4 + k] = P.c[j * 4 + k];
-          P.life[i] = P.life[j]; P.max[i] = P.max[j]; P.s0[i] = P.s0[j]; P.s1[i] = P.s1[j]; P.g[i] = P.g[j]; P.c2has[i] = P.c2has[j]; P.dr[i] = P.dr[j]; P.ra[i] = P.ra[j]; P.h[i] = P.h[j]; P.sd[i] = P.sd[j]; P.wr[i] = P.wr[j];
+          P.firstDt[i] = P.firstDt[j]; P.life[i] = P.life[j]; P.max[i] = P.max[j]; P.s0[i] = P.s0[j]; P.s1[i] = P.s1[j]; P.g[i] = P.g[j]; P.c2has[i] = P.c2has[j]; P.dr[i] = P.dr[j]; P.ra[i] = P.ra[j]; P.h[i] = P.h[j]; P.sd[i] = P.sd[j]; P.wr[i] = P.wr[j];
         }
         continue;
       }
@@ -776,7 +790,21 @@
       // 濃さは出てから寿命の1/8で0から上げる。ra を持つ粒（煙）は、出てから ra 秒（実時間）で上げる
       ca[i * 4 + 3] = P.c[i * 4 + 3] * (1 - t) * Math.min(1, P.ra[i] > 0 ? (P.max[i] - P.life[i]) / P.ra[i] : t * 8);
     }
+    // 開口から最初の浮遊粒までの短い煙は艦に追随させる。低速・高速再生でも口元に空白ができない。
     let n = P.n;
+    for (const fleet of divs || []) for (const ship of fleet.ships) {
+      if (!ship.alive || !ship.group.visible) continue;
+      for (const fn of ship.model.funnels) {
+        const m = mouthAt(ship, fn), width = mouthW(ship.model, fn) * CFG.shipScale;
+        for (let j = 0; j < 3 && n < PMAX; j++, n++) {
+          pa[3*n] = m.x; pa[3*n+1] = m.y + width * (0.04 + j * 0.20); pa[3*n+2] = m.z;
+          sa[n] = width * (0.72 + j * 0.04);
+          P.sd[n] = (Math.abs(fn.x) * 0.17 + j * 0.31 + ship.phase) % 1; P.wa[n] = 0;
+          ca[4*n] = ca[4*n+1] = 0.05; ca[4*n+2] = 0.06; ca[4*n+3] = 0.82 - j * 0.16;
+        }
+      }
+    }
+    firstShellPoint = n;
     for (const sh of shells) {          // 飛んでいる砲弾
       if (sh.t < 0 || n >= PMAX) continue;
       // 弾の光: 口径の倍率 vs（30cm=1、20cm=0.67、15cm=0.5）を q = 0（15cm）〜1（30cm）に直して、大きさ・色・尾を連続に変える。
@@ -884,15 +912,18 @@
     };
     // 砲塔: rest は射界の真ん中の向き、a は rest から測った今の向き、stow は撃たないときの a。砲郭の副砲: aim は艦首から測った今の向き（撃たないときは真横）
     const turrets = model.weapons.turrets.map(w => {
-      const mesh = part(w.part, w.x, w.z), rest = w.rest * DEG, stow = wrap(w.stow * DEG - rest);
-      return { px: w.x, pz: w.z, y: w.y, len: w.len, gap: w.gap, barrels: w.barrels, main: w.cls === 'main', pow: w.pow, load: w.reload, range: rangeOf(w), rounds: w.ready ?? Infinity, rest, arc: w.arc * DEG, stow, a: stow, reload: rand(5, 40), lastFire: -1, alive: true, mesh, ...barrel(w.part, mesh, w.y),
+      const pose = model.mountPoses?.[w.part];
+      const mesh = part(w.part, ...(pose?.pivot ?? [w.x, w.z])), rest = w.rest * DEG, stow = wrap(w.stow * DEG - rest);
+      return { visualHalf: (pose?.yaw[1] ?? w.arc) * DEG, px: w.x, pz: w.z, y: w.y, len: w.len, gap: w.gap, barrels: w.barrels, main: w.cls === 'main', pow: w.pow, load: w.reload, range: rangeOf(w), rounds: w.ready ?? Infinity, rest, arc: w.arc * DEG, stow, a: stow, reload: rand(5, 40), lastFire: -1, alive: true, mesh, ...barrel(w.part, mesh, w.y),
         el: 0, maxEl: w.cls === 'main' ? ELEV.main : ELEV.sec, elRate: w.cls === 'main' ? ELEV_RATE.main : ELEV_RATE.sec, recT: 9, recAmp: RECOIL.turret * w.len };
     });
     // 砲郭の副砲: 向きを回す台（mesh。回す順番は 向き→上下）に、耳軸の高さで砲身（bar）を付ける
     const gunMount = w => {
-      const mesh = new THREE.Group(); mesh.position.set(w.x, w.y, w.z); mesh.rotation.order = 'YZX'; root.add(mesh);
+      const pose = model.mountPoses?.[w.part];
+      const [x, z] = pose?.pivot ?? [w.x, w.z], [lo, hi] = pose?.yaw ?? w.arc;
+      const mesh = new THREE.Group(); mesh.position.set(x, w.y, z); mesh.rotation.order = 'YZX'; root.add(mesh);
       const bar = new THREE.Mesh(geos[w.part + 'b'], shipMat); mesh.add(bar);
-      return { mesh, pivot: mesh, bar };
+      return { mesh, pivot: mesh, bar, visualMin: lo * DEG, visualMax: hi * DEG };
     };
     // stow: 撃たないときの向き。真横ではなく、艦の前半分の砲は射界の艦首側の端、後ろ半分の砲は艦尾側の端へ向けておく（井内さん「通常時、舷側の副砲は前方か後方に向けておきたいね」）
     // 2026-12-26 井内さん「砲塔の旋回できるところまでで止めないとおかしいよ」: 射界の端そのままではなく、砲身が船体・砲郭の壁・上部構造に当たらない向きまでで止める。
@@ -931,7 +962,8 @@
     const s = {
       navy: navyId, fleet, idx, name, model, x, z, th, v: 0, vmaxBase: kn * KN * fleet.k.speed,
       hp: maxHp, maxHp, armor: stats.armor, alive: true, sink: 0, turning: false, fire: 0, target: null, bearMain: 0, bearSec: 0,
-      turrets, guns, beta: 0,
+      turrets, guns, beta: 0, inRange: { main: 0, sec: 0 }, lastSalvo: { main: null, sec: null },
+      helmInput: 0, captain: null, admiral: null, casualtyStage: 0,
       sol: 0, aimAt: null, lastSpot: 0,                                                  // 照準の合い具合と、いま狙っている敵
       out: false, outT: 0, outSide: 1, outTh: 0, slowT: 0, jam: null, jamClock: 0,     // 列を離れているか・舵が壊れているか
       key, detail: [], flagMeshes: [],
@@ -1034,17 +1066,22 @@
 
   // ---------- 動き ----------
   function steer(s, wantTh, wantV, dt) {
+    if (s.captain && s.captain.left > 0) { wantTh = s.captain.course; wantV = s.captain.speed; }
     wantV = Math.min(wantV, capOf(s));
     const acc = wantV > s.v ? 0.05 : 0.09;
     s.v += clamp(wantV - s.v, -acc * dt, acc * dt);
-    const rate = 1.3 * DEG * (s.turnK || 1) * clamp(s.v / (10 * KN), 0.25, 1);      // 回り切ったときの速さ。舵の効きは速いほど良い
+    const rate = 1.3 * DEG * (s.turnK || 1) * clamp(s.v / (10 * KN), 0, 1);      // 回り切ったときの速さ。舵の効きは速いほど良い
     const d = wrap(wantTh - s.th);
     // 舵を切っても、すぐには回り始めない。舵が効いて回る速さが上がり切るまで約25秒かかり、止まるときも同じだけかかる（25秒は目安で、資料の値ではない）。
     // 行き過ぎないように、残りの角度で止まれる速さまでしか回さない
-    const yaw = rate / 25, wt = Math.sign(d) * Math.min(rate, Math.sqrt(2 * yaw * Math.abs(d)));
+    const yaw = rate / 25;
+    const demand = rate > 0 ? Math.sign(d) * Math.min(1, Math.sqrt(2 * yaw * Math.abs(d)) / rate) : 0;
+    s.helmInput = s.jam ? s.jam.dir : demand;
+    const wt = rate * s.helmInput;
     s.w = (s.w || 0) + clamp(wt - (s.w || 0), -yaw * dt, yaw * dt);
-    if (Math.abs(d) < 0.05 * DEG && Math.abs(s.w) < 2 * yaw * dt) { s.w = 0; s.th = wantTh; } else s.th = wrap(s.th + s.w * dt);
-    s.turning = Math.abs(d) > 3 * DEG;
+    if (Math.abs(s.w) > rate) s.w = Math.sign(s.w) * rate;
+    if (!s.jam && Math.abs(d) < 0.05 * DEG && Math.abs(s.w) < 2 * yaw * dt) { s.w = 0; s.th = wantTh; } else s.th = wrap(s.th + s.w * dt);
+    s.turning = s.jam ? Math.abs(s.w) > 0.05 * DEG : Math.abs(d) > 3 * DEG;
     s.x += Math.cos(s.th) * s.v * dt; s.z += Math.sin(s.th) * s.v * dt;
     const t = s.trail, q = t[t.length - 1];
     if (hypot(s.x - q.x, s.z - q.z) > TRAIL_STEP) { t.push({ x: s.x, z: s.z, th: s.th }); if (t.length > TRAIL_MAX) t.shift(); }
@@ -1084,6 +1121,7 @@
   function gunnery(s, dt) {
     const t = (s.target = CFG.peace || (CFG.replay && !tsCanFire(s)) ? null : pickTarget(s));
     let nMain = 0, nSec = 0, beta = 0, r = Infinity;
+    s.inRange.main = s.inRange.sec = 0;
     if (t) { beta = wrap(Math.atan2(t.z - s.z, t.x - s.x) - s.th); r = hypot(t.x - s.x, t.z - s.z); }
     s.beta = beta;
     // 照準: 狙う敵が変わると最初からやり直し。自分か敵が回頭しているあいだは少しずつ狂う
@@ -1103,7 +1141,10 @@
       if (!dry || Math.abs(tu.a - tu.stow) < 3 * DEG) tu.reload -= dt;
       if (bears) {
         if (tu.main) nMain += tu.barrels; else nSec += tu.barrels;
-        if (r <= tu.range) { if (Math.abs(want - tu.a) < 3 * DEG && Math.abs(wantEl - tu.el) < DEG && tu.reload <= 0) ready[key].push(tu); else wait[key]++; }
+        if (r <= tu.range) {
+          s.inRange[key] += tu.barrels;
+          if (Math.abs(want - tu.a) < 3 * DEG && Math.abs(wantEl - tu.el) < DEG && tu.reload <= 0) ready[key].push(tu); else wait[key]++;
+        }
       }
     }
     // 砲郭の副砲: 1門ずつ、自分の射界に敵がいるときだけ向きを合わせる。いなければ、撃たないときの向き（艦首か艦尾の側。stow）へ戻る
@@ -1116,7 +1157,10 @@
       g.reload -= dt;
       if (bears) {
         nSec++;
-        if (r <= g.range) { if (Math.abs(wrap(want - g.aim)) < 4 * DEG && Math.abs(wantEl - g.el) < DEG && g.reload <= 0) ready.sec.push(g); else wait.sec++; }
+        if (r <= g.range) {
+          s.inRange.sec++;
+          if (Math.abs(wrap(want - g.aim)) < 4 * DEG && Math.abs(wantEl - g.el) < DEG && g.reload <= 0) ready.sec.push(g); else wait.sec++;
+        }
       }
     }
     // 撃つ。斉射では、主砲・副砲それぞれ、敵へ向けられる砲が全部そろうまで待つ
@@ -1124,6 +1168,7 @@
     for (const key of ['main', 'sec']) {
       if (!ready[key].length || (salvo && wait[key] > 0)) continue;
       const id = salvo ? ++salvoSeq : 0;
+      if (salvo) s.lastSalvo[key] = ready[key].reduce((count, mount) => count + (mount.barrels || 1), 0);
       for (const w of ready[key]) {
         if (w.barrels) { fire(s, t, GUN[key], w.barrels, r, w, null, id); w.rounds = Math.max(0, w.rounds - w.barrels); }
         else fire(s, t, GUN.sec, 1, r, null, w, id);
@@ -1140,10 +1185,17 @@
     const x1 = m.x * cz - m.y * sz, y1 = m.x * sz + m.y * cz;
     return { x: x1, y: y1 * cx - m.z * sx, z: y1 * sx + m.z * cx };
   }
+  // 描画モデルの開口で止まる姿勢。通常画面・鑑賞画面・砲口の演出で共通に使う。
+  function mountYaw(w, isGun) {
+    if (!isGun) return w.rest + clamp(w.a, -w.visualHalf, w.visualHalf);
+    // 左舷の艦尾向きでは -π が +π に折り返すため、真横を中心に同じ側へ展開する。
+    const sideYaw = Math.PI / 2 + wrap(w.side * w.aim - Math.PI / 2);
+    return w.side * clamp(sideYaw, w.visualMin, w.visualMax);
+  }
   // 砲口の位置（艦の中の m、艦首が＋x）。砲身を上げていれば、水平に伸びる長さが縮み、砲口が上がる。撃つ瞬間の反動は、撃ったあとに始めるので含めない。k は連装の何本目か
   function muzzle(w, isGun, k = 0) {
-    const ph = isGun ? w.aim : w.rest + w.a, len = isGun ? 5 : w.len, o = !isGun && w.barrels > 1 ? (k ? w.gap : -w.gap) : 0, h = Math.cos(w.el) * len;
-    const px = isGun ? w.x : w.px, pz = isGun ? w.z : w.pz;
+    const ph = mountYaw(w, isGun), len = isGun ? 5 : w.len, o = !isGun && w.barrels > 1 ? (k ? w.gap : -w.gap) : 0, h = Math.cos(w.el) * len;
+    const px = w.mesh.position.x, pz = w.mesh.position.z;
     return { x: px + Math.cos(ph) * h - Math.sin(ph) * o, z: pz + Math.sin(ph) * h + Math.cos(ph) * o, y: w.y + Math.sin(w.el) * len };
   }
   // 砲弾の飛び方。v: 射程を飛ぶ平均の速さ（m/秒、ゲームの時間）。似た英国の30cm40口径砲は 4,570m を 6.66秒（navweaps の Mark IX。平均約686m/秒）で、三笠の砲は初速がそれより低いので 640 とした。
@@ -1164,10 +1216,7 @@
       const off = hit ? { a: rand(-0.38, 0.38) * L * S, l: rand(-0.05, 0.05) * L * S, y: rand(5, 10) * S }
         : { a: rand(-0.7, 0.7) * L * S, l: (Math.random() < 0.5 ? -1 : 1) * rand(0.14, 0.9) * L * S, y: 0 };
       shells.push({ x0, y0, z0, fx: s.x, fz: s.z, fth: s.th, vs, cal, salvo: salvoId, t: -k * 0.06 - rand(0, 0.02), T: Math.max(SHELL.minT, r / SHELL.v / CFG.timeScale), h: SHELL.arc * 9.81 * (r / SHELL.v) ** 2 / 8, g, pow, hit, target: t, off, from: s, toward });
-      const dx = t.x - s.x, dz = t.z - s.z, d = hypot(dx, dz) || 1, vx = dx / d * 60 * S, vz = dz / d * 60 * S;
-      emit(x0, y0, z0, vx * 0.2, 0, vz * 0.2, 0.16, 26 * vs * S, 40 * vs * S, 1, 0.82, 0.45, 1);
-      { const [lt, vk] = smokeTs(rand(1.6, 2.6) * (0.45 + 0.75 * vs)); const vw = Math.pow(vs, 1.3); emit(x0, y0, z0, vx * 0.5 * vk, 6 * S * vk, vz * 0.5 * vk, lt, 14 * vw * S, 46 * vw * S, 0.74, 0.7, 0.62, 0.5); }      // 砲煙（大きさ vs^1.3、残る長さ 0.45+0.75vs 倍。仮の値）（寿命はゲームの時間。smokeTs）
-      gunSmoke(x0, y0, z0, dx / d, dz / d, vs);
+      gunSmoke(x0, y0, z0, mountYaw(shooter, !!gun) + s.th, shooter.el, vs);
     }
     sfx(big ? 'main' : 'sec', s.x, s.z, big ? 0.7 + 0.3 * pow : 0.6, cal);
   }
@@ -1251,7 +1300,27 @@
     if (CFG.replay) { t.hp = Math.max(t.hp, hpFloor(t)); return; }      // 再現モードでは、資料に沈没の時刻がある艦（replayStep）以外は沈まない
     if (t.hp <= 0) { t.hp = 0; t.alive = false; sfx('sink', t.x, t.z); }
   }
-  function jamRudder(t, T, dir) { t.jam = { T, dir: dir || (Math.random() < 0.5 ? -1 : 1) }; t.jamClock = 0; }
+  function jamRudder(t, T, dir = t.helmInput) {
+    t.jam = { T, dir: clamp(dir, -1, 1) };
+    t.jamClock = 0;
+  }
+  // 通常対戦の架空の出来事。損傷段階ごとに一度だけ判定し、死傷の別にかかわらず代行者へ引き継ぐ。
+  function updateOfficers(s, dt) {
+    if (CFG.replay || CFG.view || CFG.peace) return;
+    if (s.captain) s.captain.left = Math.max(0, s.captain.left - dt);
+    const hp = hpPct(s), stage = hp <= 30 ? 2 : hp <= 65 ? 1 : 0;
+    while (s.casualtyStage < stage) {
+      s.casualtyStage++;
+      const f = s.fleet;
+      if (s === f.flag && !f.admiralLost && Math.random() < 0.3) {
+        s.admiral = Math.random() < 0.25 ? '戦死' : '負傷';
+        f.admiralLost = true; f.cmdGap = CMD.gap * f.k.cmd;
+      }
+      if (!s.captain && Math.random() < 0.35) {
+        s.captain = { status: Math.random() < 0.25 ? '戦死' : '負傷', left: CMD.captainGap, course: s.th, speed: s.v };
+      }
+    }
+  }
 
   // ---------- 艦隊行動 ----------
   // 列を離れる: 敵と反対の側へ針路をずらして列の外へ出る。後ろの艦は、その艦を飛ばして前の艦に続く
@@ -1264,8 +1333,12 @@
   function command(f, dt) {
     f.line = f.line.filter(s => s.alive);
     const V = Math.min(f.orderV, fleetMax(f));
-    for (const s of f.line.slice()) {
+    for (const s of f.ships) {
+      if (!s.alive) continue;
       if (s.jam) { s.jam.T -= dt; s.jamClock += dt; if (s.jam.T <= 0) s.jam = null; }
+      updateOfficers(s, dt);
+    }
+    for (const s of f.line.slice()) {
       s.slowT = capOf(s) < V - CMD.slowKn * KN ? s.slowT + dt : 0;
       // 舵が壊れた艦には、しばらく後ろの艦が付いて行ってしまう。遅れた艦は、少し様子を見てから列を離れる
       if (f.line.length > 1 && ((s.jam && s.jamClock > CMD.jamFollow) || (s.slowT > CMD.slowT && !CFG.replay))) leaveLine(f, s);
@@ -1274,7 +1347,7 @@
     for (const s of f.ships) {
       if (!s.alive || !s.out || s.hold) continue;      // hold: 再現モードで、列と関係なく動かす艦
       s.outT += dt;
-      if (s.jam) { s.jam.T -= dt; if (s.jam.T <= 0) s.jam = null; continue; }
+      if (s.jam) continue;
       // 列の後ろに追いつけて、艦隊の速力について行けるなら、最後尾に戻る
       const back = s.outT > CMD.haul && tail && capOf(s) >= V - 0.5 * KN && hypot(tail.x - s.x, tail.z - s.z) < 2.5 * spacing();
       if (back || !f.line.length) { s.out = false; s.slowT = 0; f.line.push(s); }
@@ -1443,7 +1516,7 @@
       const ahead = f.ahead && !f.apart && f.cmdGap <= 0 && f.ahead.line.length ? f.ahead.line[f.ahead.line.length - 1] : null;
       let prev = null;
       for (const s of f.line) {
-        if (s.jam) steer(s, s.th + s.jam.dir, V, dt);                         // 舵が壊れた艦は、同じ向きへ回り続ける
+        if (s.jam) steer(s, s.th, V, dt);                         // 固着時は、固定した舵で進む
         else if (!prev && ahead) { follow(s, ahead, dt); f.orderTh = s.th; }
         else if (f.mode === 'together' || !prev) steer(s, f.orderTh, V, dt);
         else follow(s, prev, dt);
@@ -1454,7 +1527,7 @@
         if (!s.alive) continue;
         if (s.out) {                                                          // 列を離れた艦
           if (s.hold) steer(s, s.hold.th, s.hold.v, dt);
-          else if (s.jam) steer(s, s.th + s.jam.dir, capOf(s), dt);
+          else if (s.jam) steer(s, s.th, V, dt);
           else if (s.outT < CMD.haul || !tail) steer(s, s.outTh + s.outSide * CMD.haulDeg * DEG, capOf(s), dt);
           else follow(s, tail, dt);
         }
@@ -1637,15 +1710,16 @@
   // 艦を眺めるモードの「砲を動かす」: 敵がいないので、見本の動きをさせる。主砲塔は射界の中を左右に回り、仰角を最小から最大まで上下させ、数秒おきに撃つ（撃つ瞬間は反動と砲火だけで、弾は出ない）。
   // 砲郭の副砲は、自分の射界の中で左右に振る。砲ごとに位相をずらして、揃って動かないようにする。時間は実時間（秒）で、周期は見た目で決めた仮の値
   function demoGuns(s, dt) {
-    s.demoT = (s.demoT || 0) + dt;
+    const previous = s.demoT || 0;
+    s.demoT = previous + dt;
+    const beat = (period, offset) => Math.floor((previous + offset) / period) !== Math.floor((s.demoT + offset) / period);
+    const together = CFG.demoFire === 'salvo';
     const T = s.demoT, S = CFG.shipScale, ct = Math.cos(s.th), st = Math.sin(s.th);
     const shot = (w, isGun, n, big) => {
       w.recT = 0;
       for (let k = 0; k < n; k++) {
-        const m = tilted(s, muzzle(w, isGun, k)), x0 = s.x + S * (m.x * ct - m.z * st), z0 = s.z + S * (m.x * st + m.z * ct), y0 = m.y * S, ph = (isGun ? w.aim : w.rest + w.a) + s.th, sz = big ? (20 + ((w.pow ?? 1) - 0.3) / 0.7 * 10) / 30 : 0.5;      // 本体の fire と同じ口径の倍率（30cm=1、15cm=0.5）
-        emit(x0, y0, z0, Math.cos(ph) * 12 * S, 0, Math.sin(ph) * 12 * S, 0.16, 26 * sz * S, 40 * sz * S, 1, 0.82, 0.45, 1);
-        emit(x0, y0, z0, Math.cos(ph) * 30 * S, 6 * S, Math.sin(ph) * 30 * S, rand(1.6, 2.6) * (0.45 + 0.75 * sz), 14 * Math.pow(sz, 1.3) * S, 46 * Math.pow(sz, 1.3) * S, 0.74, 0.7, 0.62, 0.5);
-        gunSmoke(x0, y0, z0, Math.cos(ph), Math.sin(ph), sz);
+        const m = tilted(s, muzzle(w, isGun, k)), x0 = s.x + S * (m.x * ct - m.z * st), z0 = s.z + S * (m.x * st + m.z * ct), y0 = m.y * S, ph = mountYaw(w, isGun) + s.th, sz = big ? (20 + ((w.pow ?? 1) - 0.3) / 0.7 * 10) / 30 : 0.5;      // 本体の fire と同じ口径の倍率（30cm=1、15cm=0.5）
+        gunSmoke(x0, y0, z0, ph, w.el, sz);
       }
       sfx(big ? 'main' : 'sec', s.x, s.z, big ? 0.9 : 0.6, (big ? (20 + ((w.pow ?? 1) - 0.3) / 0.7 * 10) : 15));
     };
@@ -1653,15 +1727,13 @@
       if (!tu.alive) return;
       const ph = T * 0.5 + i * 1.7, u = 0.5 - 0.5 * Math.cos(T * 0.35 + i * 1.1);                 // u: 0〜1 を行き来する（近い敵から遠い敵まで）
       tu.a = Math.sin(ph) * tu.arc * 0.7; tu.el = elevFor(tu.maxEl, u * tu.range, tu.range);
-      const per = tu.main ? 6 : 3.5, n = Math.floor((T + i * 1.3) / per);
-      if (n !== tu.demoN) { if (tu.demoN !== undefined) shot(tu, false, tu.barrels, tu.main); tu.demoN = n; }
+      if (beat(tu.main ? 6 : 3.5, together ? 0 : i * 1.3)) shot(tu, false, tu.barrels, tu.main);
     });
     s.guns.forEach((g, i) => {
       if (!g.alive) return;
       const mid = (g.a0 + g.a1) / 2, half = (g.a1 - g.a0) / 2, u = 0.5 - 0.5 * Math.cos(T * 0.5 + i * 0.9);
       g.aim = g.side * (mid + Math.sin(T * 0.45 + i * 1.3) * half * 0.75); g.el = elevFor(g.maxEl, u * g.range, g.range);
-      const n = Math.floor((T + i * 0.7) / 2.5);
-      if (n !== g.demoN) { if (g.demoN !== undefined) shot(g, true, 1, false); g.demoN = n; }
+      if (beat(together ? 3.5 : 2.5, together ? 0 : i * 0.7)) shot(g, true, 1, false);
     });
   }
   // 艦が海面に落とす影（簡単な方法）: 艦の全長×幅の楕円を、太陽と反対側へ、太陽の高さが低いほど遠くへずらして置く（影は太陽が低いほど長く伸びる）。
@@ -1679,15 +1751,23 @@
     b.material.uniforms.uOp.value = 0.30 * (1 - sinkK * 2);
     b.visible = true;
   }
-  // 煙突の口の太さ（前後の幅、m）。形のデータの、口の高さにある点から艦の形ごとに1回だけ測る。測れなければ全幅の0.2倍
-  const MOUTH = new Map(), mouthV = new THREE.Vector3();
+  // 煙突頂部の暗い円板に内接する粒の幅。頂点は三角形の扇の中心、縁、縁の順。
+  const mouthWidths = new WeakMap(), mouthV = new THREE.Vector3();
   function mouthW(model, fn) {
-    let w = MOUTH.get(fn); if (w !== undefined) return w;
-    const P = model.parts.static.pos; let a = Infinity, b = -Infinity;
-    for (let i = 0; i < P.length; i += 3) if (Math.abs(P[i + 1] - fn.y) < 0.4 && Math.abs(P[i + 2] - fn.z) < 3.5 && Math.abs(P[i] - fn.x) < 3.5) { a = Math.min(a, P[i]); b = Math.max(b, P[i]); }
-    w = b - a; if (!(w > 1 && w < 7)) w = model.beam * 0.2; MOUTH.set(fn, w); return w;
+    if (mouthWidths.has(fn)) return mouthWidths.get(fn);
+    const { pos, role } = model.parts.static, hole = model.roles.indexOf('hole');
+    let rx = 0, rz = 0;
+    for (let t = 0; t < role.length; t++) {
+      const i = t * 9;
+      if (role[t] !== hole || Math.abs(pos[i] - fn.x) > 0.02 || Math.abs(pos[i + 2] - fn.z) > 0.02 || Math.abs(pos[i + 1] - fn.y) > 0.1) continue;
+      rx = Math.max(rx, Math.abs(pos[i + 3] - fn.x), Math.abs(pos[i + 6] - fn.x));
+      rz = Math.max(rz, Math.abs(pos[i + 5] - fn.z), Math.abs(pos[i + 8] - fn.z));
+    }
+    const width = 2 * Math.min(rx, rz) || model.beam * 0.12;
+    mouthWidths.set(fn, width);
+    return width;
   }
-  const mouthAt = (s, fn) => { s.group.updateMatrixWorld(true); return s.root.localToWorld(mouthV.set(fn.x, fn.y, fn.z)); };
+  const mouthAt = (s, fn) => s.root.localToWorld(mouthV.set(fn.x, fn.y + 0.03, fn.z));
   function dress(s, dt) {
     const S = CFG.shipScale;
     if (!s.alive) {
@@ -1706,8 +1786,8 @@
     s.tilt.rotation.x = Math.sin(performance.now() / 900 + s.phase) * 0.012 + k * 65 * DEG + s.heel;      // 横揺れ（と回頭の傾き）
     s.tilt.rotation.z = Math.sin(performance.now() / 1300 + s.phase * 1.7) * 0.006;                // 縦揺れ
     if (CFG.demoGuns && CFG.view && s === view.focus && s.alive) demoGuns(s, dt);
-    for (const tu of s.turrets) { tu.mesh.rotation.y = -(tu.rest + tu.a); tu.pivot.rotation.z = tu.el; tu.recT += dt; tu.bar.position.x = -tu.recAmp * recoilK(tu.recT); }
-    for (const g of s.guns) { g.mesh.rotation.y = -g.aim; g.mesh.rotation.z = g.el; g.recT += dt; g.bar.position.x = -g.recAmp * recoilK(g.recT); }
+    for (const tu of s.turrets) { tu.mesh.rotation.y = -mountYaw(tu, false); tu.pivot.rotation.z = tu.el; tu.recT += dt; tu.bar.position.x = -tu.recAmp * recoilK(tu.recT); }
+    for (const g of s.guns) { g.mesh.rotation.y = -mountYaw(g, true); g.mesh.rotation.z = g.el; g.recT += dt; g.bar.position.x = -g.recAmp * recoilK(g.recT); }
     // 旗は、艦の上で感じる風（風 − 艦の進む速さ。煙が流れる向きと同じ）の向きへなびき、少しはためく。止まっている艦では風下へなびく。
     //   旗の板は艦の後ろ（-x）へ伸びる形なので、艦から見た風の向き rel に向けるには、回す角を π − rel にする
     if (s.flagMeshes.length) {
@@ -1730,19 +1810,22 @@
       const ts = CFG.timeScale, k1 = Math.max(1, ts) / SMOKE_TAU, iv = SMOKE_COL_DT / k1;
       s.colT = (s.colT || 0) + dt;
       // 1コマが長いとき（重いとき・時間の速さが大きいとき）は、たまった分を1コマで何粒か出す。出たはずの時刻からの遅れ（age）の分だけ上へずらして置き、柱が玉の列のように途切れないようにする（多くても8粒）
-      for (let nPuff = 0; s.colT > iv && nPuff < 8; nPuff++) {
+      if (s.colT >= 9 * iv) {
+        const skipped = Math.floor(s.colT / iv) - 8;
+        SMOKE_STAT.drop += skipped;
+        s.colT -= skipped * iv;
+      }
+      for (let nPuff = 0; s.colT >= iv && nPuff < 8; nPuff++) {
         s.colT -= iv; const age = s.colT; SMOKE_STAT.puff++;
         const ct = Math.cos(s.th), st = Math.sin(s.th), kS = clamp(s.v / (18 * KN), 0.25, 1.4);
         for (const fn of s.model.funnels) {
-          const fx = s.x + (fn.x * ct - fn.z * st) * S, fz = s.z + (fn.x * st + fn.z * ct) * S, fy = fn.y * S;
           const rise = Math.max(8 * S, (mastTop(s.model) * 1.08 - fn.y) * S) * (1.2 - 0.45 * clamp(kS, 0, 1)), vs = s.v * ts, buoy = 0.12 * S * Math.max(1, ts), dk = rand(0.03, 0.05);
           const vy = rise * k1 * rand(0.92, 1.05), d0 = mouthW(s.model, fn) * S, m = mouthAt(s, fn);      // d0: 煙突の口の実際の太さ。m: 艦の傾きも入れた口の位置
-          // 粒は口の少し下（煙突の中）から出す。煙突の手前の壁に隠れるので、口から湧き出して見える
-          emit(m.x + rand(-0.12, 0.12) * d0, m.y - 0.55 * d0 + vy * age, m.z + rand(-0.12, 0.12) * d0, ct * vs, vy, st * vs, SMOKE_COL / k1 * rand(0.9, 1.1), d0 * 1.3, s.model.beam * 0.62 * S,
-            dk, dk, dk + 0.01, 0.85, -buoy * k1, [0.22, 0.22, 0.24], k1, 0.02);      // 濃さはほぼすぐ上げる（0.12秒かけると、止まっているときは勢いが強く、口のすぐ上が透けてすき間に見えた）
+          // 発生直後は開口の内側に収め、上がってから広げる。粒はカメラに正対するので半径ぶんの下端も考慮する。
+          emit(m.x - ct * vs * age, m.y + d0 * 0.08, m.z - st * vs * age, ct * vs, vy, st * vs, SMOKE_COL / k1 * rand(0.9, 1.1), d0 * 0.72, s.model.beam * 0.62 * S,
+            dk, dk, dk + 0.01, 0.85, -buoy * k1, [0.22, 0.22, 0.24], k1, 0.12 * iv, 0, 0, age);
         }
       }
-      if (s.colT > iv) { SMOKE_STAT.drop += Math.floor(s.colT / iv); s.colT %= iv; }      // 8粒で追いつかない分は捨てる
     }
     // 帯の粒は、1回に1粒ずつ、前の 1/(1+1.6×kSm) の間隔で出す（前は1〜3粒を同じ所にまとめて出していて、粒の数は同じでも、塊と塊の間があいた。間をあけないために帯を太くしていた）
     // 時間を速めると1コマで進む分（puffD）が間隔を超え、前は1コマに1粒だけ出して残りを捨てていた（40倍で帯の粒の約3割、20倍で約1.5割が出ていなかった。__fleet.smokeCol の band・bandLost）。
@@ -1753,7 +1836,7 @@
       SMOKE_STAT.band += nBand; s.puffD -= nBand * bandIv; if (s.puffD > bandIv) { SMOKE_STAT.bandLost += Math.floor(s.puffD / bandIv); s.puffD %= bandIv; }
       const ct = Math.cos(s.th), st = Math.sin(s.th);
       for (const fn of s.model.funnels) {
-        const fx = s.x + (fn.x * ct - fn.z * st) * S, fz = s.z + (fn.x * st + fn.z * ct) * S, fy0 = fn.y * S;
+        const m = mouthAt(s, fn), d0 = mouthW(s.model, fn) * S;
         for (let k = 0; k < nBand; k++) {
           const age = (s.puffD + k * bandIv) / bandRate;      // この粒が出たはずの時刻から今までの実時間（1コマ1粒のときは、ほぼ0）
           // 煙突を出た直後は、艦と一緒に進みながら真上へ勢いよく上がる（出た粒に艦の速さを横の初速として持たせる）。その勢いは空気の抵抗で割合で減り（指数的な減衰、時定数 SMOKE_TAU 秒＝ゲームの時間）、
@@ -1763,9 +1846,9 @@
           const rise = Math.max(8 * S, (mastTop(s.model) * 1.08 - fn.y) * S) * (1.2 - 0.45 * clamp(kSm, 0, 1)) * rand(0.85, 1.1), vy0 = rise * k1;
           const vs = s.v * ts * rand(0.95, 1), side = rand(-0.6, 0.6) * S * k1, buoy = 0.12 * S * Math.max(1, ts);      // buoy: 勢いが消えた後もごくゆっくり上がり続ける速さ（ゲームの時間で 0.12m/秒、仮の値）。止まっているときに柱になる
           // 寿命 smokeLife はゲームの時間なので実時間に直す（時間20倍では20倍長く残り、粒が上限に近づいて新しい帯が出なくなっていた）。後ろの太さは26+30k から 30+35k へ、風で粒の間が開いて薄く見える分だけ濃さを 0.16+0.18k から 0.19+0.19k へ（後ろほど広がる。仮の値）
-          const fy = fy0 + Math.min(rise, vy0 * age);
-          emit(fx + rand(-1, 1) * S, fy, fz + rand(-1, 1) * S, ct * vs - st * side, vy0, st * vs + ct * side,
-            smokeLife * rand(0.85, 1.15) / Math.max(1, ts), s.model.beam * 0.2 * S * 2.4, (30 + 35 * kSm) * S, dark, dark, dark + 0.01, 0.19 + 0.19 * kSm, -buoy * k1, [0.46, 0.47, 0.49], k1, SMOKE_COL / k1);      // 帯の粒は、根元の柱（下）が薄れるころに濃くなる      // 下向きの加速を負にして上向きの浮力にする。抵抗と釣り合って、上がる速さは buoy に落ち着く
+          const fy = m.y + d0 * 0.08;
+          emit(m.x - ct * vs * age, fy, m.z - st * vs * age, ct * vs - st * side, vy0, st * vs + ct * side,
+            smokeLife * rand(0.85, 1.15) / Math.max(1, ts), d0 * 0.72, (30 + 35 * kSm) * S, dark, dark, dark + 0.01, 0.19 + 0.19 * kSm, -buoy * k1, [0.46, 0.47, 0.49], k1, SMOKE_COL / k1, 0, 0, age);      // 帯の粒は、根元の柱（下）が薄れるころに濃くなる      // 下向きの加速を負にして上向きの浮力にする。抵抗と釣り合って、上がる速さは buoy に落ち着く
         }
       }
       if (s.fire > 0) { const [lt, vk] = smokeTs(rand(0.5, 1)); emit(s.x + rand(-25, 25) * S * ct, 9 * S, s.z + rand(-25, 25) * S * st, 0, rand(5, 9) * S * vk, 0, lt, 14 * S, 30 * S, 1, 0.55, 0.15, 0.9); }
@@ -1964,13 +2047,13 @@
         }
         for (const s of f.ships) {
           const d = document.createElement('div'); d.className = 'ship';
-          d.innerHTML = '<div class="nm"><span class="t"></span><span class="chip" hidden></span></div><div class="bar"><i></i></div><div class="guns"><span>主砲 <b class="m"></b>門<i class="ld" title="主砲の装填"><i></i></i></span><span>副砲 <b class="s"></b>門</span><span>照準 <b class="a"></b>%</span></div>';
+          d.innerHTML = '<div class="nm"><span class="t"></span><span class="chip" hidden></span></div><div class="bar"><i></i></div><div class="guns" title="現在の相手が射界・射程に入る門数。装填中を含む"><span>圏内　主 <b class="m"></b>・副 <b class="s"></b>門</span><span>装填<i class="ld" title="主砲の装填"><i></i></i></span><span>照準 <b class="a"></b>%</span></div><div class="volley"></div><div class="officers" hidden></div>';
           el.appendChild(d);
           const tag = document.createElement('div'); tag.className = 'tag ' + id;
           $('tags').appendChild(tag);
           d.querySelector('.t').textContent = (f.ships.length > 1 ? (s.idx + 1) + ' ' : '') + (CFG.replay ? tsName(s) : s.name);      // 再現モードは短い艦名（状態の札と並べても、どの艦か分かるように）
           d.title = s.name;
-          rows.set(s, { d, tag, chip: d.querySelector('.chip'), ld: d.querySelector('.ld i'), aim: d.querySelector('.a'), bar: d.querySelector('i'), m: d.querySelector('.m'), s: d.querySelector('.s') });
+          rows.set(s, { d, tag, volley: d.querySelector('.volley'), officers: d.querySelector('.officers'), chip: d.querySelector('.chip'), ld: d.querySelector('.ld i'), aim: d.querySelector('.a'), bar: d.querySelector('i'), m: d.querySelector('.m'), s: d.querySelector('.s') });
         }
       }
     }
@@ -1985,11 +2068,22 @@
       r.d.classList.toggle('detail', s.alive && (s === lead || s === foeLead || s === view.focus));
       const pct = hpPct(s); r.bar.style.width = pct.toFixed(0) + '%';
       r.bar.className = pct < 30 ? 'crit' : pct < 60 ? 'low' : '';
-      r.m.textContent = s.alive ? s.bearMain : 0; r.s.textContent = s.alive ? s.bearSec : 0;
+      r.m.textContent = s.alive ? s.inRange.main : 0; r.s.textContent = s.alive ? s.inRange.sec : 0;
+      const salvoMode = s.fleet.fireMode === 'salvo';
+      r.volley.textContent = salvoMode ? '直近の斉射　主 ' + (s.lastSalvo.main ?? '—') + '・副 ' + (s.lastSalvo.sec ?? '—') + '門' : '各砲ごとに発砲';
+      r.volley.hidden = !s.alive;
       const mt = s.turrets.filter(u => u.alive && u.main);
       r.ld.style.width = (s.alive && mt.length ? mt.reduce((c, u) => c + clamp(1 - Math.max(0, u.reload) / (u.load * s.fleet.k.load), 0, 1), 0) / mt.length * 100 : 0).toFixed(0) + '%';
       r.aim.textContent = s.alive ? Math.round(s.sol * 100) : 0;
-      const chip = s.st ? s.st : !s.alive ? '' : s.jam ? '舵故障' : s.out && !s.hold ? '列外' : s === s.fleet.flag ? '旗艦' : '';
+      const helm = s.jam ? '舵固定・' + (Math.abs(s.jam.dir) < 0.01 ? '中央' : s.jam.dir > 0 ? '右' : '左') : '';
+      const shipStatus = s.st || (s.out && !s.hold ? '列外' : s === s.fleet.flag ? '旗艦' : '');
+      const chip = s.alive ? [shipStatus, helm].filter(Boolean).join('・') : s.st || '';
+      const personnel = [];
+      if (s.admiral) personnel.push('提督' + s.admiral);
+      if (s === s.fleet.flag && s.fleet.admiralLost) personnel.push(s.fleet.cmdGap > 0 ? '艦隊指揮継承中' : '艦隊指揮代行');
+      if (s.captain) personnel.push('艦長' + s.captain.status + (s.captain.left > 0 ? '・引継中' : '・副長代行'));
+      const officers = personnel.join('　');
+      if (officers !== r.officers.textContent) { r.officers.textContent = officers; r.officers.hidden = !officers; }
       if (r.chip.textContent !== chip) { r.chip.textContent = chip; r.chip.hidden = !chip; r.chip.className = 'chip' + (chip === '旗艦' ? ' flag' : s.st ? ' st' + (s.st === '沈没' ? ' sunk' : s.st === '拿捕' || s.st === '降伏' ? ' cap' : '') : ''); }
       const tag = s.st ? tsName(s) + ' ' + s.st : s === s.fleet.flag || s.fleet.ships.length === 1 ? s.name : String(s.idx + 1);
       if (r.tag.textContent !== tag) r.tag.textContent = tag;
@@ -2373,9 +2467,12 @@
     p.up.add(st);
     return { bg, st, at: bg.position.clone() };
   }
-  function makeFigure(navyId, crouch, role, sailor) {
+  function makeFigure(navyId, crouch, role, sailor, index = 0) {
     const coat = figMat(navyId === 'jp' ? 0x1d2538 : 0x191a1e), black = figMat(0x0b0b0d), gold = figMat(0xc9a23a);
-    const p = window.PLPerson.create({ body: coat, legs: coat, cap: false, skin: figMat(0xd9b38f), shoes: black, hair: figMat(0x1c1917) });
+    const complexion = [0xd9b38f, 0xcda385, 0xe0bb9d, 0xd3aa90][index % 4];
+    const p = window.PLPerson.create({ body: coat, legs: coat, cap: false, skin: figMat(complexion), shoes: black, hair: figMat(0x1c1917) });
+    // 配置順で一定にし、艦を選び直しても同じ人物の背丈・姿勢を保つ。
+    p.g.scale.y *= [1, 0.975, 1.025, 0.955, 1.015][index % 5];
     const HY = 1.60 - 1.09, add = (geo, mat, x, y, z) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); p.up.add(m); return m; };      // 頭の高さ（上半身の部品の中での値）
     add(WEAR.collar, coat, -0.004, HY - 0.158, 0); add(WEAR.braid, black, -0.004, HY - 0.130, 0);
     const hat = (geo, mat, x, y, z) => { const m = add(geo, mat, x, y, z); m.position.sub(p.head.position); p.head.add(m); return m; };      // 帽子は頭と一緒に回す
@@ -2387,7 +2484,11 @@
     // 双眼鏡（全員）: 首の後ろを回る細いひもで、胸の前（みぞおちの少し上、高さ1.24m）に下げる。胸から上の入れ物（p.up）の子にして、前かがみに付いていく。
     //   のぞくとき（raiseBino）は、両手の間・目の前に持つ形に切り替える。大きさ（幅15cm・長さ15cm）と色は仮の値
     const hang = addBino(p, false), eye = addBino(p, true); eye.bg.visible = eye.st.visible = false;
-    p.g.userData.look = { p, role, hang, eye, k: 0, up: false, body: null, head: 0, t: 0, goal: null, ph: Math.random() * 6.28 };
+    // 双眼鏡を下げたときの手を、人ごとに胸・腰・体側へ置く。
+    const rest = index % 3 === 0 ? [new THREE.Vector3(0.14, 1.19, -0.07), null]
+      : index % 3 === 1 ? [new THREE.Vector3(0.13, 1.01, -0.03), new THREE.Vector3(0.14, 0.99, 0.035)] : [null, null];
+    p.pose({ hands: rest, snap: true });
+    p.g.userData.look = { p, role, hang, eye, rest, k: 0, up: false, body: null, head: 0, t: 0, goal: null, ph: Math.random() * 6.28 };
     // 海図の前にしゃがむ人（crouch）も、立たせる。縦につぶすと背の低い人に見えるため、やめた。PLPerson の pose には、腰を落とす指定がない（足の長さが決まっていて、腰は動かせない）
     p.g.traverse(m => { if (m.isMesh) { m.castShadow = true; m.receiveShadow = true; } });      // 人も甲板・互いへ影を落とす
     return p.g;
@@ -2445,7 +2546,7 @@
   function raiseBino(L, k) {      // k: 0=胸に下げている 〜 1=目に当てている
     if (k === L.k) return; L.k = k;
     const on = k > 0; L.hang.bg.visible = L.hang.st.visible = !on; L.eye.bg.visible = on; L.eye.st.visible = k > 0.7;      // ひもは、目の前に来てから出す（途中は手と体で隠れる）
-    if (!on) { L.p.pose({ hands: [null, null], snap: true }); return; }
+    if (!on) { L.p.pose({ hands: L.rest, snap: true }); return; }
     const a = clamp(k / 0.35, 0, 1), b = clamp((k - 0.35) / 0.65, 0, 1), q = b * b * (3 - 2 * b), cx = chestX + 0.03, cy = 1.24;
     const hx = 0.05 + (cx - 0.05) * a, hy = 0.95 + (cy - 0.95) * a, hz = 0.2 + (0.062 - 0.2) * a;      // 下ろした手 → 胸の双眼鏡 → 目の前
     const x = hx + (0.17 - hx) * q, y = hy + (1.575 - hy) * q;
@@ -2465,13 +2566,16 @@
   function updateCrew(dt) {
     const s = view.focus; if (!s || !s.alive || !s.crewFigs || !s.crewFigs.length) return;
     let foe = null, fd = LOOK.far; for (const q of byNavy[s.navy === 'jp' ? 'ru' : 'jp']) { if (!q.alive) continue; const d = hypot(q.x - s.x, q.z - s.z); if (d < fd) { fd = d; foe = q; } }
-    const mates = byNavy[s.navy].filter(q => q !== s && q.alive && hypot(q.x - s.x, q.z - s.z) < 4000), chief = s.crewFigs.find(f => /^(司令長官|司令官)$/.test(f.userData.look.role)) || s.crewFigs.find(f => f.userData.look.role === '艦長');
+    const atPost = role => !(s.captain && role === '艦長') && !(s.admiral && /^(司令官|司令長官)$/.test(role));
+    const mates = byNavy[s.navy].filter(q => q !== s && q.alive && hypot(q.x - s.x, q.z - s.z) < 4000), chief = s.crewFigs.find(f => !s.admiral && /^(司令長官|司令官)$/.test(f.userData.look.role)) || s.crewFigs.find(f => !s.captain && f.userData.look.role === '艦長');
     const to = q => wrap(Math.atan2(q.z - s.z, q.x - s.x) - s.th);
     for (const f of s.crewFigs) {
       const L = f.userData.look;
+      f.visible = atPost(L.role);
+      if (!f.visible) continue;
       if (L.body === null) { L.body = L.base = -f.rotation.y; L.ship = s; L.t = rand(0, 1.5); L.goal = foe ? 'foe' : 'bow'; L.off = 0; }
       L.t -= dt;
-      if (L.t <= 0 || (L.goal === 'foe' && !foe) || (L.goal === 'mate' && !L.mate.alive)) pickLook(L, foe, mates, chief && chief !== f && !f.userData.top ? chief : null);
+      if (L.t <= 0 || (L.goal === 'chief' && !chief) || (L.goal === 'foe' && !foe) || (L.goal === 'mate' && !L.mate.alive)) pickLook(L, foe, mates, chief && chief !== f && !f.userData.top ? chief : null);
       let g = L.off;
       if (L.goal === 'foe') g += to(foe); else if (L.goal === 'mate') g += to(L.mate);
       else if (L.goal === 'chief') g = Math.atan2(chief.position.z - f.position.z, chief.position.x - f.position.x);
@@ -2505,13 +2609,13 @@
     if (wingSpots) crewOverlap = crewBoxOverlap(list);
     crewDropped = base.length - list.length;
     $('crew').textContent = ''; crewTags = [];
-    for (const [role, name, fx, fz, deg, crouch, onWing] of list) {
-      const f = makeFigure(s.navy, crouch, role, role === '信号兵' || name === '三浦忠' || name === '野口新蔵' || (role === '伝令' && !name));      // 水兵・信号兵は水兵帽
+    for (const [index, [role, name, fx, fz, deg, crouch, onWing]] of list.entries()) {
+      const f = makeFigure(s.navy, crouch, role, role === '信号兵' || name === '三浦忠' || name === '野口新蔵' || (role === '伝令' && !name), index);      // 水兵・信号兵は水兵帽
       f.position.set(b.x + fx, onWing ? b.wings.y : b.y, fz); f.rotation.y = -deg * DEG; f.userData.wing = !!onWing; f.userData.deg = deg;
       s.root.add(f); s.detail.push(f); (s.crewFigs || (s.crewFigs = [])).push(f);
       const t = document.createElement('div'); t.className = 'ct'; t.innerHTML = '<small></small><span></span>';
       t.firstChild.textContent = role; t.lastChild.textContent = name; $('crew').appendChild(t);
-      crewTags.push({ fig: f, tag: t, h: 1.85 });
+      crewTags.push({ fig: f, tag: t, h: 1.85 * f.scale.y });
     }
     addTopWatch(s);
   }
@@ -2546,7 +2650,7 @@
     const w = window.innerWidth, h = window.innerHeight;
     for (const c of crewTags) {
       crewV.set(0, c.h / (c.fig.scale.y || 1), 0); c.fig.localToWorld(crewV); crewV.project(camera);
-      const vis = crewV.z < 1 && Math.abs(crewV.x) < 1.05 && Math.abs(crewV.y) < 1.05;
+      const vis = c.fig.visible && crewV.z < 1 && Math.abs(crewV.x) < 1.05 && Math.abs(crewV.y) < 1.05;
       c.tag.style.display = vis ? '' : 'none';
       if (vis) c.tag.style.transform = `translate(${((crewV.x + 1) / 2 * w).toFixed(1)}px,${((1 - crewV.y) / 2 * h).toFixed(1)}px) translate(-50%,-100%)`;
     }
@@ -2598,11 +2702,19 @@
   window.addEventListener('keyup', e => { walk[e.key] = false; });
   function showFacts(key, s) {
     const w = s.model.weapons, tally = cls => { const m = new Map(); for (const t of w.turrets) if (t.cls === cls) m.set(KIND[t.kind], (m.get(KIND[t.kind]) || 0) + 1); return [...m].map(([k, n]) => `${k} ${n}基`); };
-    const sec = tally('sec'); if (w.guns.length) sec.push(`砲郭の砲 ${w.guns.length}門`);
+    const sec = tally('sec');
+    for (const [deck, label] of [['main', '主甲板'], ['upper', '上甲板']]) {
+      const count = w.guns.filter(g => g.deck === deck).length;
+      if (count) sec.push(label + ' ' + count + '門');
+    }
+    // 模型資料の口径。通常対戦の門数は既存の主砲・副砲の二群で集計する。
+    const id = s.model.id;
+    const medium = { nikolai: '23cm級・15cm級', ushakov: '12cm級', apraksin: '12cm級' };
+    if (w.guns.length) sec.unshift(medium[id] || '15cm級');
     $('factName').textContent = SHIP[key][0];
     $('factRows').textContent = '';
     const inf = INFO[key] || ['', '', ''];
-    for (const [k, v] of [['艦種', inf[0]], ['級', inf[1]], ['竣工', inf[2] + '年'], ['全長', s.model.length + ' m'], ['幅', s.model.beam + ' m'], ['速力', SHIP[key][2] + ' ノット'], ['主砲', tally('main').join('、')], ['副砲', sec.join('、')]]) {
+    for (const [k, v] of [['艦種', inf[0]], ['級', inf[1]], ['竣工', inf[2] + '年'], ['全長', s.model.length + ' m'], ['幅', s.model.beam + ' m'], ['速力', SHIP[key][2] + ' ノット'], ['主砲', tally('main').join('、')], ['副砲', sec.join('、') || '—'], ['小口径砲', '外観のみ']]) {
       const r = document.createElement('div'); r.className = 'fr'; r.innerHTML = '<span></span><b></b>';
       r.firstChild.textContent = k; r.lastChild.textContent = v; $('factRows').appendChild(r);
     }
@@ -2658,6 +2770,7 @@
     if (!CFG.view) {
       CFG.savedTime = CFG.timeScale; CFG.peace = true; CFG.timeScale = 4;                 // ゆっくり進ませる
       document.body.classList.add('viewing'); $('start').hidden = true; $('result').hidden = true;
+      CFG.demoFire = CFG.fire; $('demoFire').value = CFG.demoFire;
       CFG.view = key; startBattle('fleetview');
       for (const f of divs) { f.ai = false; f.orderV = VIEW_FLEET.kn * KN; for (const s of f.ships) s.v = f.orderV; }
       orderLine.visible = false; viewSel = 'out'; view.focus = null;
@@ -2665,7 +2778,7 @@
     }
     focusView(key);
   }
-  function setDemoGuns(v) { CFG.demoGuns = !!v; $('gunBtn').classList.toggle('on', CFG.demoGuns); $('gunBtn').setAttribute('aria-pressed', String(CFG.demoGuns)); }
+  function setDemoGuns(v) { CFG.demoGuns = !!v; $('demoFire').hidden = !v; $('gunBtn').classList.toggle('on', CFG.demoGuns); $('gunBtn').setAttribute('aria-pressed', String(CFG.demoGuns)); }
   function endView() {
     closeSheets(); setDemoGuns(false); CFG.view = null; CFG.peace = false; CFG.timeScale = CFG.savedTime; view.mode = 'orbit'; document.body.classList.remove('onbridge'); $('crew').textContent = ''; crewTags = [];
     document.body.classList.remove('viewing'); $('start').hidden = false;
@@ -2682,6 +2795,7 @@
     el.addEventListener('click', e => { const b = e.target.closest('button'); if (b) { closeSheets(); startView(b.dataset.key); } });
     $('viewBtn').addEventListener('click', () => { FleetSound.resume(); startView('mikasa'); });
     $('viewBack').addEventListener('click', endView);
+    $('demoFire').addEventListener('change', e => { CFG.demoFire = e.target.value; });
     $('gunBtn').addEventListener('click', () => setDemoGuns(!CFG.demoGuns));
     $('viewSeg').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setViewMode(b.dataset.v); });
   }
@@ -2737,7 +2851,7 @@
     // 確認用: 砲塔 ti の k 本目の砲身の先（砲口）の、いまの世界の位置。反動で下がっている分は戻した位置。shellStarts は、飛んでいる砲弾が出た位置
     tip(side, i, ti, k = 0) { const s = byNavy[side][i], t = s.turrets[ti], v = new THREE.Vector3(t.len, 0, t.barrels > 1 ? (k ? t.gap : -t.gap) : 0); s.group.updateMatrixWorld(true); t.pivot.updateWorldMatrix(true, false); t.pivot.localToWorld(v); return [v.x, v.y, v.z]; },
     shellCam: () => { let d = 1e9; for (const q of shells) { if (q.t < 0) continue; const u = q.t / q.T, e = shellEnd(q); const p = new THREE.Vector3(q.x0 + (e.x - q.x0) * u, q.y0 + (e.y - q.y0) * u + 4 * q.h * u * (1 - u), q.z0 + (e.z - q.z0) * u); const dd = p.distanceTo(camera.position); p.project(camera); if (p.z < 1 && Math.abs(p.x) < 0.85 && Math.abs(p.y) < 0.85) d = Math.min(d, dd); } return Math.round(d); },      // 確認用: 画面の中（端を除く）に写っている、飛んでいる弾のカメラからの最短距離
-    shellPx() { const sa = pSize.array, pa = pPos.array, n = pGeo.drawRange.count, v = new THREE.Vector3(); let m = 0, dm = 0; const sc = pMat.uniforms.scale.value; for (let i = P.n; i < n; i++) { v.set(pa[i * 3], pa[i * 3 + 1], pa[i * 3 + 2]).applyMatrix4(camera.matrixWorldInverse); const d = -v.z; if (d <= 0) continue; const px = sa[i] * sc / d; if (px > m) { m = px; dm = d; } } return { maxPx: +m.toFixed(1), at: Math.round(dm), H: renderer.getDrawingBufferSize(new THREE.Vector2()).y }; },      // 確認用: 飛んでいる弾の光の、画面での最大の大きさ（px）とそのカメラからの距離
+    shellPx() { const sa = pSize.array, pa = pPos.array, n = pGeo.drawRange.count, v = new THREE.Vector3(); let m = 0, dm = 0; const sc = pMat.uniforms.scale.value; for (let i = firstShellPoint; i < n; i++) { v.set(pa[i * 3], pa[i * 3 + 1], pa[i * 3 + 2]).applyMatrix4(camera.matrixWorldInverse); const d = -v.z; if (d <= 0) continue; const px = sa[i] * sc / d; if (px > m) { m = px; dm = d; } } return { maxPx: +m.toFixed(1), at: Math.round(dm), H: renderer.getDrawingBufferSize(new THREE.Vector2()).y }; },      // 確認用: 飛んでいる弾の光の、画面での最大の大きさ（px）とそのカメラからの距離
     ts: () => ({ on: !!CFG.replay, clock, scene: CFG.replay ? CFG.replay.scene : null, over: !!(CFG.replay && CFG.replay.over), log: CFG.replay ? CFG.replay.log : [], result: CFG.replay && CFG.replay.result || null, st: { jp: byNavy.jp.map(q => q.st || ''), ru: byNavy.ru.map(q => q.st || '') }, keys: { jp: byNavy.jp.map(q => q.key), ru: byNavy.ru.map(q => q.key) }, alive: { jp: byNavy.jp.filter(q => q.alive).length, ru: byNavy.ru.filter(q => q.alive).length, ruNames: byNavy.ru.filter(q => !q.alive).map(q => q.name) }, nearest: (() => { const l = fleets[FOE].line.find(q => q.alive); if (!l) return null; let m = Infinity, nm = ''; for (const q of byNavy.jp) if (q.alive) { const d = Math.hypot(q.x - l.x, q.z - l.z); if (d < m) { m = d; nm = q.name; } } return [Math.round(m), nm]; })(), ruLead: (q => q ? [q.x, q.z, q.th, q.name || q.key || ''] : null)(fleets[FOE].line.find(q => q.alive)), jam: byNavy.ru.map(q => !!q.jam), shells: { jp: shells.filter(q => q.from && q.from.navy === 'jp').length, ru: shells.filter(q => q.from && q.from.navy === 'ru').length }, jp: byNavy.jp.map(q => [q.x, q.z, q.th]), ru: byNavy.ru.map(q => [q.x, q.z, q.th]) }),      // 確認用: 再現モードの時刻（13:39 からの秒）と全艦の位置・向き
     nearParticles(side, i, R = 400) { const s = byNavy[side][i], out = []; for (let k = 0; k < P.n; k++) { const dx = P.x[k * 3] - s.x, dz = P.x[k * 3 + 2] - s.z; if (Math.hypot(dx, dz) > R * CFG.shipScale) continue; out.push({ dx: Math.round(dx), dy: Math.round(P.x[k * 3 + 1]), dz: Math.round(dz), age: +(1 - P.life[k] / P.max[k]).toFixed(3), s: Math.round(P.s0[k] + (P.s1[k] - P.s0[k]) * (1 - P.life[k] / P.max[k])), a: +P.c[k * 4 + 3].toFixed(2), dr: P.dr[k], ra: P.ra[k], vx: Math.round(P.v[k * 3]), vy: Math.round(P.v[k * 3 + 1]), vz: Math.round(P.v[k * 3 + 2]) }); } return out; },      // 確認用: 艦の近くの粒（煙の調べ用）
     shellStarts: () => shells.map(q => [q.x0, q.y0, q.z0]),
@@ -2763,7 +2877,7 @@
     splash(side, i, a, l, cal) { const t = byNavy[side][i], S = CFG.shipScale, c = Math.cos(t.th), n = Math.sin(t.th); waterColumn(t.x + (a * c - l * n) * S, t.z + (a * n + l * c) * S, cal / 30); return P.n; },      // 確認用: 艦 side/i から前へ a・右舷へ l（実寸 m）の所に、口径 cal cm の水柱を立てる
     sink(side, i) { const t = byNavy[side][i]; t.hp = 0; t.alive = false; },
     hp(side, i, v) { byNavy[side][i].hp = v; },
-    jam(side, i, T = 240) { jamRudder(byNavy[side][i], T); },
+    jam(side, i, T = 240, dir) { jamRudder(byNavy[side][i], T, dir); },
     // 確認用: 生きている艦それぞれの、画面の上の位置（px）と、パネルに隠れない範囲（area）。スマホの幅で両艦隊が画面に入っているかを見る（tools/check_phone.py）
     screen() {
       const w = window.innerWidth, h = window.innerHeight, v = new THREE.Vector3(), out = { w, h, phone: phone(), area: { l: Math.round(area.l), r: Math.round(area.r), t: Math.round(area.t), b: Math.round(area.b) }, jp: [], ru: [] };
