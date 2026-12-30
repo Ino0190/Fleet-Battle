@@ -388,6 +388,9 @@ SHIPS = {
         # 添付の側面・上面図。下段は舷側の通路、中央の床はその通路と連続する。
         "gallery_edge": {"at": 0.535, "span": 0.220, "out": 8, "drop": 14},
         "lower_tier": {"rows": _boro_upper_deck(77), "skirt": _boro_upper_deck(83),
+                       # 低い手すり付き通路の上は、中央の船室まで一続きの外板。
+                       # 前後の開放甲板へは側壁の折れ角で移る（添付斜視図による近似）。
+                       "continuous_side": (0.295, 0.304, 0.666, 0.676),
                        "passage": 15, "base": 61, "top": _BORO_UPPER},
         "superstructure": {"rows": _boro_deckhouse(63, 25), "skirt": {"rows": _boro_deckhouse(65, 26), "y0": _BORO_UPPER},
                            "base": 61, "top": 125, "lowered_roof": (0.348, 0.607, 108)},

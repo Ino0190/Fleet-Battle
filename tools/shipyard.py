@@ -501,12 +501,15 @@ def floor_at(defn, f, z=0):
     return roof_at(defn, f)
 
 
-def sup_width(defn, f):
-    rows = defn["superstructure"]["rows"]
+def plan_half_width(rows, f):
     for (f0, w0), (f1, w1) in zip(rows, rows[1:]):
         if f0 <= f <= f1:
             return w0 + (w1 - w0) * (f - f0) / (f1 - f0)
     raise ValueError(f"位置 {f} が上部構造の外にある")
+
+
+def sup_width(defn, f):
+    return plan_half_width(defn["superstructure"]["rows"], f)
 
 
 def top_floor(tr, tower_r=0):
@@ -1001,6 +1004,11 @@ def build(defn):
                 vpoly("sup", [(X(f), sd * z) for f, z in hn_["plan"]], B, S)
                 if hn_.get("deck"):
                     vpoly("deck", [(X(f), sd * z) for f, z in hn_["deck"]], S, S + 1.2)
+    elif defn.get("lower_tier", {}).get("continuous_side"):
+        # 中央は外板のロフト自体がソリッド。手前・奥の甲板室だけに下部の芯が要る。
+        _, aft, fore, _ = defn["lower_tier"]["continuous_side"]
+        for end in ([r for r in sup["rows"] if r[0] <= aft], [r for r in sup["rows"] if r[0] >= fore]):
+            vpoly("sup", sym_plan([(X(f), w) for f, w in end]), B, sup["skirt"]["y0"])
     else:
         vpoly("sup", sym_plan([(X(f), hw) for f, hw in sup["rows"]]), B, sup.get("skirt", {}).get("y0", S))
     # "well": (後ろの端 f, 前の端 f, 片幅, 底の高さ): 上部構造の屋根の真ん中が、その範囲だけ一段低い（敷島。井内さん「煙突の周囲は一段下がっている」、模型の写真で、
@@ -1034,14 +1042,17 @@ def build(defn):
             cambered_deck([(X(f), hw - 5) for f, hw in section], height)
     # ボロジノ級の高い外板。下の段と上の段を、同じ屋根へ収束する二次曲線から切り出す。
     # 床を横切る同じ平面輪郭を各高さでつなぐので、CAD・OBJ・ゲームに同じ閉じた外板が残る。
-    def curved_tier(bottom, top, y0, y1):
+    def curved_tier(bottom, top, y0, y1, vertical_at):
         assert [f for f, _ in bottom] == [f for f, _ in top]
-        lower_weight = (S - y0) ** 2
-        upper_weight = (S - y1) ** 2
+        # 低い中央屋根に届いた所で傾きが0になり、その上の高い部分では垂直に続く。
+        weight = lambda y: max(vertical_at - y, 0) ** 2
+        w0, w1 = weight(y0), weight(y1)
+        levels = {y0 + (y1 - y0) * k / 6 for k in range(7)}
+        if y0 < vertical_at < y1:
+            levels.add(vertical_at)
         last = None
-        for k in range(7):
-            y = y0 + (y1 - y0) * k / 6
-            blend = ((S - y) ** 2 - upper_weight) / (lower_weight - upper_weight)
+        for y in sorted(levels):
+            blend = (weight(y) - w1) / (w0 - w1)
             outline = sym_plan([(X(f), hi + (lo - hi) * blend)
                                 for (f, lo), (_, hi) in zip(bottom, top)])
             sketch = cmd("sketch.create", {"plane": "floor", "offset": y, "shapes": [
@@ -1049,15 +1060,46 @@ def build(defn):
             if last is not None:
                 cmd("loft", {"sketches": [last, sketch], "label": "sup", "exact": True})
             last = sketch
+
     lower = defn.get("lower_tier")
+    skirt = sup.get("skirt")
+    vertical_at = S
     if lower:
         base = [(f, min(w, hf.w(f, lower["base"]) - lower["passage"])) for f, w in lower["skirt"]]
-        curved_tier(base, lower["rows"], lower["base"], lower["top"])
-        cambered_deck([(X(f), w - 1.5) for f, w in lower["rows"]], lower["top"])
-    if sup.get("skirt"):
-        skirts = roof_sections(sup, sup["skirt"]["rows"])
-        for (base_rows, _), (roof_rows, height) in zip(skirts, roof_sections(sup, sup["rows"])):
-            curved_tier(base_rows, roof_rows, sup["skirt"]["y0"], height)
+        lip = lower["rows"]
+        deck_plans = [lip]
+    if skirt:
+        foot, roof = skirt["rows"], sup["rows"]
+    if lower and lower.get("continuous_side"):
+        aft_end, aft, fore, fore_end = lower["continuous_side"]
+        vertical_at = min(height for _, height in roof_sections(sup, roof))
+        ratio = ((vertical_at - lower["top"]) / (vertical_at - lower["base"])) ** 2
+        # 継ぎ目で上下の外板が同じ折れ線に乗るよう、両方の輪郭の端点を採る。
+        stations = sorted({f for rows in (base, lip, foot, roof) for f, _ in rows})
+        def joined_plan(rows, at_seam):
+            result = []
+            for f in stations:
+                if not rows[0][0] <= f <= rows[-1][0]:
+                    continue
+                w = plan_half_width(rows, f)
+                if at_seam and aft_end < f < fore_end:
+                    join = min(1, (f-aft_end)/(aft-aft_end), (fore_end-f)/(fore_end-fore))
+                    bottom_w, top_w = plan_half_width(base, f), plan_half_width(roof, f)
+                    seam_w = top_w + (bottom_w - top_w) * ratio
+                    w += (seam_w - w) * join
+                result.append((f, w))
+            return result
+        lip, foot = joined_plan(lip, True), joined_plan(foot, True)
+        base, roof = joined_plan(base, False), joined_plan(roof, False)
+        # 前後の実際の上甲板だけを張る。中央の接合線には板も縁材も作らない。
+        deck_plans = [[r for r in lip if r[0] <= aft], [r for r in lip if r[0] >= fore]]
+    if lower:
+        curved_tier(base, lip, lower["base"], lower["top"], vertical_at)
+        for deck_plan in deck_plans:
+            cambered_deck([(X(f), w - 1.5) for f, w in deck_plan], lower["top"])
+    if skirt:
+        for (bottom, _), (top, height) in zip(roof_sections(sup, foot), roof_sections(sup, roof)):
+            curved_tier(bottom, top, skirt["y0"], height, vertical_at)
     # "ext": [(後ろの端 f, 前の端 f, 片幅, 下の端の高さ), ...]: 屋根の床（テラス）が、その範囲だけ左右へ張り出す（ニコライ1世。井内さん「テラスは後部や左右の舷側で飛び出てたり、凸型になってたりする」）。
     # 張り出しは下の端の高さから屋根までの箱で、上に木の床、外の3辺に低い鉄の壁。書いた艦だけに効く
     for e0_, e1_, ehw_, ey_, *epost_ in sup.get("ext", ()):

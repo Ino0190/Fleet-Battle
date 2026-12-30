@@ -1844,3 +1844,9 @@
 喫水（模型／資料、m）も独立に比較。資料は各記事の要目と本文。ボロジノ級8.8／8.8〜8.9、オスリャービャ7.9／8.0、シソイ7.77／7.77、ナヴァリン8.4／8.4、ナヒーモフ7.7／7.7、ニコライ1世7.3／7.39、ウシャーコフ級5.9／5.9（深載）。アプラクシン個艦の記事は5.18、艦級の深載値は5.9。要目の喫水、港での写真、海戦当日の積載は同一条件と断定できない。
 
 [ボロジノ級](https://en.wikipedia.org/wiki/Russian_battleship_Imperator_Aleksandr_III_(1901))　[オスリャービャ](https://en.wikipedia.org/wiki/Russian_battleship_Oslyabya)　[シソイ](https://en.wikipedia.org/wiki/Russian_battleship_Sissoi_Veliky)　[ナヴァリン](https://en.wikipedia.org/wiki/Russian_battleship_Navarin)　[ナヒーモフ](https://en.wikipedia.org/wiki/Russian_cruiser_Admiral_Nakhimov_(1885))　[ニコライ1世](https://en.wikipedia.org/wiki/Russian_battleship_Imperator_Nikolai_I_(1889))　[ウシャーコフ級](https://en.wikipedia.org/wiki/Admiral_Ushakov-class_coastal_defense_ship)　[アプラクシン](https://en.wikipedia.org/wiki/Russian_coast_defense_ship_General-Admiral_Apraksin)
+
+## 2026-12-30　ボロジノ級中央部の舷側
+
+艦首寄りの指示画像で赤線が載った細い甲板は、上甲板の木の板が下の外板から上の壁の足元まで露出していたもの。中央部の両舷は、手すり付きの通路の内端から上の甲板縁まで、外板が曲面でつながるよう修正した。通路、中央の短艇甲板の高さ、前後の開放甲板を残した。前後の開放甲板への移行区間と断面の曲率は、画像をもとにした模型上の近似。
+
+再生成したゲームメッシュを中央部の15断面で照合。旧上甲板高さの上下各1cmで測った外板片幅の差は、最大約1.20mから約0.008mになった。両舷とも、接合部分に中段の木甲板面はなく、通路の床は下段にある。修正前後を同じ艦・視点で撮影した。
