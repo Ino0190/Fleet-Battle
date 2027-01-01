@@ -226,6 +226,37 @@
   }
   @media (max-width:700px) and (orientation:landscape){ #helm .row2 .seg button,.seg button{padding:0 6px} #helm{gap:6px} }
 </style>
+<style>
+.arcade-return { display: inline-flex; align-items: center; min-height: 26px; color: inherit; font: 500 13px/1.3 system-ui, sans-serif; text-decoration: underline; text-underline-offset: .2em; white-space: nowrap; }
+#tune .arcade-return { grid-column: 1 / -1; justify-self: end; }
+.cover .arcade-return { margin-top: 4px; }
+</style>
+<style>
+  #start {
+    background: linear-gradient(90deg, #07131ff5 3%, #0a192ce6 34%, #07152330 78%), #132939 url("title.webp") center / cover;
+    justify-content: flex-start; padding: clamp(16px, 6vw, 100px); overflow: auto; touch-action: pan-y;
+  }
+  #start .card {
+    flex: none; width: min(530px, 100%); max-height: none; margin-block: auto; padding: 0; overflow: visible;
+    text-align: left; background: none; border: 0;
+  }
+  #fleet-title img { display: block; width: min(100%, 470px); height: auto; }
+  #fleet-title span { display: block; margin: 16px 0 4px; color: #f2dcaa; font: 700 clamp(22px, 3vw, 38px)/1.3 "Hiragino Mincho ProN", serif; letter-spacing: .18em; }
+  #start p { color: #e2e9ed; }
+  .formation { margin: 16px 0 4px; color: #dce5ed; }
+  .formation summary { cursor: pointer; width: fit-content; min-height: 32px; font-weight: 650; }
+  #start .pick { justify-content: flex-start; color: #d2dee8; }
+  #start .seg { background: #101e2d; }
+  .title-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+  #start .go { margin: 0; min-height: 44px; }
+  #start .go.ghost { background: #112333e8; padding-inline: 14px; }
+  body:has(#start:not([hidden])) > :is(.panel, button, #viewBar, #viewTop) { visibility: hidden; }
+  @media (max-width: 620px) and (orientation: portrait) {
+    #start { align-items: flex-end; background-image: linear-gradient(0deg,#07131f 4%,#08182bed 48%,#08182b18 86%), url("title.webp"); background-position: 60% center; }
+    #start .card { margin: auto 0 0; }
+  }
+  @media (max-height: 550px) { #start { padding-block: 14px; } #fleet-title img { width: min(260px, 80%); } }
+</style>
 </head>
 <body>
 <canvas id="view"></canvas>
@@ -255,7 +286,7 @@
   <span>艦の大きさ</span><div class="seg" id="scaleSeg"><button data-v="1">実寸</button><button data-v="3">3倍</button><button data-v="5">5倍</button></div>
   <span>時間の進み</span><div class="seg" id="timeSeg"><button data-v="10">10倍</button><button data-v="20">20倍</button><button data-v="40">40倍</button><button data-v="80" class="rp">80倍</button></div>
   <span>射界と射程</span><div class="seg" id="arcSeg"><button data-v="lead">先頭艦</button><button data-v="all">全艦</button><button data-v="none">なし</button></div>
-  <span>影</span><div class="seg" id="shadowSeg"><button data-v="on" class="on">あり</button><button data-v="off">なし</button></div>
+  <span>影</span><div class="seg" id="shadowSeg"><button data-v="on" class="on">あり</button><button data-v="off">なし</button></div><a class="arcade-return" href="https://ino0190.github.io/INOARCADE/#library">← アーケードに戻る</a>
 </div>
 
 <button id="soundBtn" class="panel" type="button">音 入</button>
@@ -269,15 +300,17 @@
 <div id="bino"></div>
 <div id="bridgeBar"><button id="allBtn" class="panel phone" type="button">全体へ戻る</button><button id="bridgeBtn" class="panel" type="button">艦橋に立つ</button><button id="binoBtn" class="panel" type="button">双眼鏡</button></div>
 
-<div id="start" class="cover">
+<div id="start" class="cover" role="region" aria-labelledby="fleet-title">
   <div class="card">
-    <h1>艦隊戦</h1>
+    <h1 id="fleet-title"><img src="title-logo.svg" alt="Fleet Battle"><span>艦隊戦</span></h1>
     <p>海を押すと、艦隊はその方向へ針路を変えます。<br>砲は、敵が射程と射界に入ると自動で撃ちます。</p>
     <p class="phone">指でなぞると見回し、つまむと寄り引き。</p>
+    <details class="formation"><summary>艦隊の編成</summary>
     <div class="seg" id="sizeSeg"><button data-n="1">1隻対1隻</button><button data-n="5" class="on">5隻対5隻</button><button data-n="12">12隻対12隻</button></div>
     <div class="pick"><span>指揮する艦隊</span><div class="seg" id="sideSeg"><button data-v="jp" class="on">日本</button><button data-v="ru">ロシア</button></div></div>
     <div class="pick"><span>ロシア艦隊の状態</span><div class="seg" id="ruSeg"><button data-v="voyage">長旅のあと</button><button data-v="fresh" class="on">万全</button></div></div>
-    <div><button class="go" id="goBtn" disabled>読み込み中…</button><button class="go ghost" id="tsBtn" disabled>日本海海戦（再現）</button><button class="go ghost" id="viewBtn" disabled>艦を眺める</button></div>
+    </details>
+    <div class="title-actions"><button class="go" id="goBtn" disabled>読み込み中…</button><button class="go ghost" id="tsBtn" disabled>日本海海戦（再現）</button><button class="go ghost" id="viewBtn" disabled>艦を眺める</button></div><a class="arcade-return" href="https://ino0190.github.io/INOARCADE/#library">← アーケードに戻る</a>
   </div>
 </div>
 
@@ -285,7 +318,7 @@
   <div class="card">
     <h1 id="resultTitle"></h1>
     <p id="resultText"></p>
-    <div><button class="go" id="againBtn">もう一度</button></div>
+    <div><button class="go" id="againBtn">もう一度</button></div><a class="arcade-return" href="https://ino0190.github.io/INOARCADE/#library">← アーケードに戻る</a>
   </div>
 </div>
 
