@@ -381,15 +381,46 @@
   skyDome.frustumCulled = false; skyDome.renderOrder = -1; scene.add(skyDome);
   setSky();
 
-  // 海面。平らな1枚の面に、いくつもの波を足し合わせた傾きを計算して、空の映り込み・太陽のきらめき・白波を描く（面そのものは上下しない）。
+  // 大きなうねり（ゲルストナー波）。水の粒が円を描いて動く波で、山が尖り、谷が広くなる。海面・航跡・艦の影・艦の揺れが、どれもこの同じ式を使う。
+  //   1行 = [進む向き x, z, 波数 k（1/m）, 速さ, 高さ（m）]。距離は艦の大きさの倍率 uS で割った m。SWELL_Q は山の尖り方（1で実際の水。見た目のため強めた仮の値）
+  //   波の向きと長さは前からの値のまま。高さは「波高し」に合わせて約1.5倍にした（仮の値）
+  const SWELL = [[1.0, 0.35, 0.050, 0.85, 1.35], [0.93, -0.61, 0.071, 1.05, 0.50], [0.55, 1.0, 0.105, 1.25, 0.72], [-0.45, 1.0, 0.23, 1.8, 0.32]].map(([x, z, k, w, a]) => { const l = Math.hypot(x, z); return [x / l, z / l, k, w, a]; });
+  const SWELL_Q = 2.3, glf = v => { const t = String(+v.toFixed(5)); return /[.e]/.test(t) ? t : t + '.0'; };
+  // swell(X, r): 静かな水面の点 X（uS で割った m）が、いまどれだけ動いているか（x, 高さ, z）。r はカメラからの距離（世界の長さ）。網の目より細かい波は、遠いほど平らにする
+  const SWELL_GLSL = `
+      float swH(vec2 p){ p = mod(p, 289.0); vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+      float swN(vec2 p){ p = mat2(0.8, 0.6, -0.6, 0.8) * p + 17.3; vec2 i = floor(p), f = fract(p); f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+        return mix(mix(swH(i), swH(i + vec2(1.0, 0.0)), f.x), mix(swH(i + vec2(0.0, 1.0)), swH(i + vec2(1.0, 1.0)), f.x), f.y); }
+      vec2 swWarp(vec2 X){ return X + 18.0 * (vec2(swN(X * 0.021), swN(X * 0.021 + vec2(31.4, 17.7))) - 0.5); }      // 山がまっすぐな縞にならないように、位相をゆるくずらす
+      vec3 swell(vec2 X, float r){ vec2 q = swWarp(X); vec3 o = vec3(0.0); float ph, a;
+        ${SWELL.map(([x, z, k, w, a]) => `ph = dot(q, vec2(${glf(x)}, ${glf(z)})) * ${glf(k)} + uT * ${glf(w)}; a = ${glf(a)} * uWave * (1.0 - smoothstep(0.35, 1.0, r * ${glf(k * 0.023)} / uS)); o += vec3(${glf(x * SWELL_Q)} * a * cos(ph), a * sin(ph), ${glf(z * SWELL_Q)} * a * cos(ph));`).join('\n        ')}
+        return o; }
+      float seaLift(vec2 w, float r){ vec2 X = w / uS; for (int i = 0; i < 3; i++) X = w / uS - swell(X, r).xz; return swell(X, r).y * uS; }      // 世界の点 w の真上の水面の高さ
+`;
+  // 同じ式の JavaScript 版。艦の揺れと、低い視点が水に潜らないようにするのに使う。返すのは世界の長さの高さ
+  const swellAt = (() => {
+    const fr = v => v - Math.floor(v), md = v => v - 289 * Math.floor(v / 289);
+    const r = Math.fround, K = r(0.1031), O = r(33.33);      // GPU と同じ32ビットの桁で計算する（桁がちがうと、まれに乱数が別の値へ飛ぶ）
+    const H = (x, y) => { let a = fr(r(md(x) * K)), b = fr(r(md(y) * K)), c = a; const d = r(r(r(a * r(b + O)) + r(b * r(c + O))) + r(c * r(a + O))); a = r(a + d); b = r(b + d); c = r(c + d); return fr(r(r(a + b) * c)); };
+    const noise = (x, y) => { const u = 0.8 * x - 0.6 * y + 17.3, v = 0.6 * x + 0.8 * y + 17.3, i = Math.floor(u), j = Math.floor(v); let f = u - i, g = v - j; f = f * f * f * (f * (f * 6 - 15) + 10); g = g * g * g * (g * (g * 6 - 15) + 10);
+      const a = H(i, j), b = H(i + 1, j), c = H(i, j + 1), d = H(i + 1, j + 1); return (a + (b - a) * f) * (1 - g) + (c + (d - c) * f) * g; };
+    const out = [0, 0, 0];
+    const move = (X, Z, S) => { const wx = X + 18 * (noise(X * 0.021, Z * 0.021) - 0.5), wz = Z + 18 * (noise(X * 0.021 + 31.4, Z * 0.021 + 17.7) - 0.5), t = seaMat.uniforms.uT.value, W = seaMat.uniforms.uWave.value; out[0] = out[1] = out[2] = 0;
+      for (const [x, z, k, w, a] of SWELL) { const ph = (wx * x + wz * z) * k + t * w, c = Math.cos(ph) * a * W; out[0] += x * SWELL_Q * c; out[1] += Math.sin(ph) * a * W; out[2] += z * SWELL_Q * c; } };
+    return (x, z) => { const S = CFG.shipScale; let X = x / S, Z = z / S; for (let i = 0; i < 3; i++) { move(X, Z, S); X = x / S - out[0]; Z = z / S - out[2]; } move(X, Z, S); return out[1] * S; };
+  })();
+  // 海面。大きなうねりは網の目を本当に上下させ（SWELL）、細かい波は傾きだけを計算して、空の映り込み・太陽のきらめき・白波を描く。
   // 真上から見ると少し透けて、水面下の船体（衝角や赤い船底）がうっすら見える。波の大きさは、艦の大きさの倍率に合わせる
   const seaMat = new THREE.ShaderMaterial({
     transparent: true,
     uniforms: { uT: { value: 0 }, uS: { value: 3 }, uSun: AIRU.uSun, uWave: { value: 1.1 }, uWind: { value: new THREE.Vector2(-0.643, 0.766) },
       uDeep: { value: new THREE.Color(0x0d3144) }, uBody: { value: new THREE.Color(0x2b6479) }, uSky: AIRU.uZen, uHor: AIRU.uHaze, uSunCol: AIRU.uSunC, uDens: AIRU.uDens, uCloud: AIRU.uCloud, uNight: AIRU.uNight },
-    vertexShader: 'varying vec3 vW; void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
+    vertexShader: 'uniform float uT, uS, uWave; varying vec3 vW; varying vec2 vX;' + SWELL_GLSL + `void main(){
+      vec2 c = position.xz + cameraPosition.xz;      // 網の目はカメラの真下を中心に、近くほど細かい
+      vec3 o = swell(c / uS, length(vec3(position.x, cameraPosition.y, position.z))) * uS; vX = c / uS; vW = vec3(c.x + o.x, o.y, c.y + o.z);
+      gl_Position = projectionMatrix * viewMatrix * vec4(vW, 1.0); }`,
     fragmentShader: `
-      uniform float uT, uS, uWave, uDens, uCloud, uNight; uniform vec2 uWind; uniform vec3 uSun, uDeep, uBody, uSky, uHor, uSunCol; varying vec3 vW;
+      varying vec2 vX; uniform float uT, uS, uWave, uDens, uCloud, uNight; uniform vec2 uWind; uniform vec3 uSun, uDeep, uBody, uSky, uHor, uSunCol; varying vec3 vW;
       float hash(vec2 p){ p = mod(p, 289.0); vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }      // sin を使わない雑音（平安京 air.js の h21。大きな座標でも粗い格子にならない）
       // 雑音の格子が四角いタイルに見えないように、格子を回して（毎回同じ向きの格子にならないように）、なめらかさを5次の式にする
       float vnoise(vec2 p){ p = mat2(0.8, 0.6, -0.6, 0.8) * p + 17.3; vec2 i = floor(p), f = fract(p); f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
@@ -399,6 +430,7 @@
         float a = hash(i), b = hash(i + vec2(1.0, 0.0)), c = hash(i + vec2(0.0, 1.0)), d = hash(i + vec2(1.0, 1.0));
         return vec3(a + (b - a) * u.x + (c - a) * u.y + (a - b - c + d) * u.x * u.y, du * (vec2(b - a, c - a) + (a - b - c + d) * u.yx)); }
       #define WAVE(dx, dz, k, sp, a) { vec2 d = normalize(vec2(dx, dz)); float ph = dot(pw, d) * k + uT * sp; float att = 1.0 - smoothstep(0.35, 1.3, foot * k); g += d * (a * k * cos(ph)) * att; h += a * sin(ph) * att; }
+      SWNOISE
       void main(){
         vec2 p = vW.xz / uS;
         vec3 toCam = cameraPosition - vW; float dist = length(toCam); vec3 V = toCam / dist;
@@ -406,10 +438,10 @@
         vec2 g = vec2(0.0); float h = 0.0;
         // 波の山を、ゆるい雑音で位相をずらして（最大 ±9 単位）まっすぐな縞にならないようにし、向きと波長のちがう波を9つ足し合わせる（干渉の縞が格子に見えないように）
         vec2 pw = p + 18.0 * (vec2(vnoise(p * 0.021), vnoise(p * 0.021 + vec2(31.4, 17.7))) - 0.5);
-        WAVE(1.0, 0.35, 0.050, 0.85, 0.90)
-        WAVE(0.93, -0.61, 0.071, 1.05, 0.30)
-        WAVE(0.55, 1.0, 0.105, 1.25, 0.42)
-        WAVE(-0.45, 1.0, 0.23, 1.8, 0.20)
+        // 大きなうねり。位置は、動かす前の点 vX で計る。J は水面の横の縮み（1で平ら、0に近いほど山が尖る）
+        float J = 1.0; vec2 pX = swWarp(vX);
+        #define SWELLW(dx, dz, k, sp, a) { vec2 d = vec2(dx, dz); float ph = dot(pX, d) * k + uT * sp; float att = 1.0 - smoothstep(0.35, 1.3, foot * k); g += d * (a * k * cos(ph)) * att; h += a * sin(ph) * att; J -= SWQ * uWave * a * k * sin(ph) * att; }
+        ${SWELL.map(w => `SWELLW(${w.map(glf).join(', ')})`).join(' ')}
         WAVE(1.0, -0.7, 0.52, 2.6, 0.085)
         WAVE(-0.9, -0.3, 1.15, 3.7, 0.036)
         WAVE(0.2, 1.0, 2.4, 5.2, 0.015)
@@ -422,7 +454,7 @@
         // 引いて見たとき（画面の1点が海面で広いとき）は、波の明暗と傾きを平均へ寄せる。真上から引くと、大きなうねりの明暗が縞のちらつきに見えていた（係数は仮の値）
         float wide = smoothstep(0.06, 0.5, foot), h0 = h * uWave; g *= 1.0 - 0.4 * wide; h *= 1.0 - 0.7 * wide;      // h0: 白波の出る所を決める高さは薄めない（引くと白波が消えていた）
         g *= uWave; h *= uWave;      // 「波高し」: 波を少し高くする（見た目で決めた仮の値）
-        vec3 N = normalize(vec3(-g.x, 1.0, -g.y));
+        vec3 N = normalize(vec3(-g.x, mix(1.0, max(J, 0.35), 1.0 - far), -g.y));      // 山の上ほど面が立つ
         float F = 0.03 + 0.97 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
         vec3 R = reflect(-V, N); R.y = abs(R.y);
         // 映り込む空: 空のドームと同じ式（地平の霞から天頂へ 1-exp(-6y)、太陽の光輪、雲）
@@ -432,14 +464,14 @@
         if (ry > 0.012) { vec2 cp = R.xz / (ry + 0.09); float cf = vnoise(cp * vec2(0.55, 1.5) * 1.5 + uT * 0.004) * 0.7 + vnoise(cp * 1.2) * 0.3;
           float ck = smoothstep(0.50 - 0.42 * uCloud, 0.86 - 0.3 * uCloud, cf) * smoothstep(0.0, 0.16, ry);
           sky = mix(sky, mix(uHor, vec3(1.0), 0.35 - 0.2 * uCloud) * (0.75 + 0.35 * (1.0 - uNight)) * mix(1.0, 0.08, uNight), ck * 0.3); }
-        vec3 col = mix(mix(uDeep, uBody, clamp(0.5 + h * 0.45, 0.0, 1.0)), sky, F);
+        vec3 col = mix(mix(uDeep, uBody, clamp(0.5 + h * 0.30, 0.0, 1.0)), sky, F);
         col += uSunCol * pow(max(dot(R, uSun), 0.0), 160.0) * 1.1 * (1.0 - 0.6 * smoothstep(0.05, 0.6, foot)) * (1.0 - 0.7 * wide);      // 傾きを薄めた所では、太陽が大きな丸い光の塊に映らないように、きらめきも弱める      // 太陽のきらめき（細かい波の傾きが画素ごとに飛ぶ遠くでは弱める）
         // 白波は、風（煙と旗と同じ風。uWind は風下の向き）に沿った筋にする。模様の座標を、風に沿う向きに伸ばし（風に沿って 1/3）、別の雑音で少しゆがめて、
         //   塊の輪郭が丸いまだらや四角い粒にならないようにする（伸ばす割合・ゆがみの強さは仮の値）
         vec2 wd = normalize(uWind), wq = vec2(dot(p, wd) * 0.22, dot(p, vec2(-wd.y, wd.x)));
         vec2 wq2 = wq + 1.6 * (vec2(vnoise(wq * 0.6 + 2.0), vnoise(wq * 0.6 + 9.0)) - 0.5);
-        float gate = smoothstep(0.52, 0.72, vnoise(wq * 0.06 + 3.0 + uT * 0.01));      // 白波が出る所を、まばらに散らす（波の山に沿って一列に並ばないように）
-        float crest = smoothstep(0.95, 1.5, h0 + 0.55 * vnoise(wq2 * 0.3 + uT * 0.05)) * gate;
+        float gate = smoothstep(0.46, 0.68, vnoise(wq * 0.06 + 3.0 + uT * 0.01));      // 白波が出る所を、まばらに散らす（波の山に沿って一列に並ばないように）
+        float crest = smoothstep(0.95, 1.5, h0 * 0.52 + 1.5 * max(1.0 - J, 0.0) + 0.55 * vnoise(wq2 * 0.3 + uT * 0.05)) * gate;
         // 白波の模様: 大きさのちがう3つの雑音を重ね、ゆがめた座標で描いて、角のない不揃いな筋にする
         float fm = 0.5 * vnoise(wq2 * 1.3 - vec2(uT * 0.25, 0.0)) + 0.3 * vnoise(wq2 * 3.1 + 5.0 + vec2(uT * 0.2, 0.0)) + 0.2 * mix(0.5, vnoise(wq2 * 7.7 + 11.0), 1.0 - smoothstep(0.1, 0.5, foot));
         float foam = crest * smoothstep(0.30, 0.80, fm) * (1.0 - smoothstep(0.3, 1.2, foot * 1.5));      // 白波
@@ -448,10 +480,17 @@
         col = mix(col, uHor, haze);
         gl_FragColor = vec4(col, max(mix(0.90, 1.0, max(F, haze)), foam));      // 水面下の船体が透けすぎると、舷側の横に縁のまっすぐな暗い扇形（喫水より下の船体）が見える。0.74→0.90
         #include <colorspace_fragment>
-      }`,
+      }`.replace('SWNOISE', SWELL_GLSL).replace('SWQ', glf(SWELL_Q)),
   });
-  const sea = new THREE.Mesh(new THREE.PlaneGeometry(120000, 120000), seaMat);
-  sea.rotation.x = -Math.PI / 2; sea.renderOrder = 0;
+  // カメラの真下を中心にした円い網（近くは数m、遠くは数km間隔）。頂点のシェーダーがカメラに付いて動かす
+  const sea = new THREE.Mesh((() => {
+    const A = phone() ? 168 : 288, R = phone() ? 92 : 150, pos = new Float32Array((A * R + 1) * 3), ix = [], geo = new THREE.BufferGeometry();
+    for (let r = 0; r < R; r++) { const d = 3 * Math.pow(62000 / 3, r / (R - 1)); for (let a = 0; a < A; a++) { const o = (r * A + a + 1) * 3, t = (a + (r & 1) * 0.5) / A * 2 * Math.PI; pos[o] = Math.cos(t) * d; pos[o + 2] = Math.sin(t) * d; } }
+    for (let a = 0; a < A; a++) ix.push(0, 1 + (a + 1) % A, 1 + a);
+    for (let r = 0; r < R - 1; r++) for (let a = 0; a < A; a++) { const b = (a + 1) % A, p = r * A + 1, q = p + A; if (r & 1) ix.push(p + a, p + b, q + b, p + a, q + b, q + a); else ix.push(p + a, p + b, q + a, p + b, q + b, q + a); }
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3)); geo.setIndex(ix); return geo;
+  })(), seaMat);
+  sea.frustumCulled = false; sea.renderOrder = 0;
   // 艦が海面に落とす影。海は独自のシェーダー（seaMat）なので、影の地図はそのままでは読めない。
   // 選んだ方法: 太陽と反対側へ艦の形（楕円）だけ薄暗くする板（shadowBlob）を、海面のすぐ上に1枚ずつ重ねる。理由は NOTES.md「艦が海面に落とす影」に書いた。
   const blobGeo = new THREE.CircleGeometry(1, 28);
@@ -459,8 +498,8 @@
   { const uv = blobGeo.attributes.uv; const soft = new Float32Array(uv.count); for (let i = 0; i < uv.count; i++) { const x = uv.getX(i) * 2 - 1, y = uv.getY(i) * 2 - 1; soft[i] = 1 - Math.min(1, Math.hypot(x, y)); } blobGeo.setAttribute('aSoft', new THREE.BufferAttribute(soft, 1)); }
   const blobMatSoft = new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3,
-    uniforms: { uCol: { value: new THREE.Color(0x08222c) }, uOp: { value: 0.30 } },
-    vertexShader: 'attribute float aSoft; varying float vSoft; void main(){ vSoft = aSoft; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    uniforms: { uCol: { value: new THREE.Color(0x08222c) }, uOp: { value: 0.30 }, uT: seaMat.uniforms.uT, uS: seaMat.uniforms.uS, uWave: seaMat.uniforms.uWave },
+    vertexShader: 'uniform float uT, uS, uWave; attribute float aSoft; varying float vSoft;' + SWELL_GLSL + 'void main(){ vSoft = aSoft; vec4 w = modelMatrix * vec4(position, 1.0); w.y += seaLift(w.xz, distance(cameraPosition, w.xyz)); vec4 e = viewMatrix * w; gl_Position = projectionMatrix * e; e.z += min(uS * 1.6, -e.z * 0.3); vec4 n = projectionMatrix * e; gl_Position.z = n.z / n.w * gl_Position.w; }',
     fragmentShader: 'uniform vec3 uCol; uniform float uOp; varying float vSoft; void main(){ float a = smoothstep(0.0, 0.55, vSoft) * uOp; gl_FragColor = vec4(uCol, a); }',
   });
   function animateSea(dt) { seaMat.uniforms.uT.value += dt; seaMat.uniforms.uS.value = CFG.shipScale; AIRU.uT.value += dt; }
@@ -582,8 +621,8 @@
   //   種類 0=艦尾から後ろの泡の帯、1=舷側の泡の帯（船首で盛り上がる）、3=ケルビン波（横波と散開波の山を、Lamb の式から求めた位相で描く。下の fragmentShader）
   const foamMat = new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
-    uniforms: { uT: seaMat.uniforms.uT, uS: seaMat.uniforms.uS, uHor: AIRU.uHaze, uSunC: AIRU.uSunC, uSun: AIRU.uSun, uDens: AIRU.uDens },
-    vertexShader: 'attribute vec4 aF; attribute vec2 aG; varying vec3 vW; varying vec4 vF; varying vec2 vG; void main(){ vF = aF; vG = aG; vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
+    uniforms: { uT: seaMat.uniforms.uT, uS: seaMat.uniforms.uS, uWave: seaMat.uniforms.uWave, uHor: AIRU.uHaze, uSunC: AIRU.uSunC, uSun: AIRU.uSun, uDens: AIRU.uDens },
+    vertexShader: 'uniform float uT, uS, uWave; attribute vec4 aF; attribute vec2 aG; varying vec3 vW; varying vec4 vF; varying vec2 vG;' + SWELL_GLSL + 'void main(){ vF = aF; vG = aG; vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz;      // vW はうねりに乗せる前の点（艦首の盛り上がりの高さを計るため）\nw.y += seaLift(w.xz, distance(cameraPosition, w.xyz)); vec4 e = viewMatrix * w; gl_Position = projectionMatrix * e; e.z += min(uS * 1.6, -e.z * 0.3); vec4 n = projectionMatrix * e; gl_Position.z = n.z / n.w * gl_Position.w; }',
     fragmentShader: `
       uniform float uT, uS, uDens; uniform vec3 uHor, uSunC, uSun; varying vec3 vW; varying vec4 vF; varying vec2 vG;
       float hash(vec2 p){ p = mod(p, 289.0); vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }      // sin を使わない雑音（平安京 air.js の h21。大きな座標でも粗い格子にならない）
@@ -967,7 +1006,7 @@
       sol: 0, aimAt: null, lastSpot: 0,                                                  // 照準の合い具合と、いま狙っている敵
       out: false, outT: 0, outSide: 1, outTh: 0, slowT: 0, jam: null, jamClock: 0,     // 列を離れているか・舵が壊れているか
       key, detail: [], flagMeshes: [],
-      trail: [], group, tilt, root, wake, shadowBlob, heel: 0, bowT: 0, puffD: 0, phase: rand(0, 6), lx: x, lz: z, rose: null,
+      trail: [], group, tilt, root, wake, shadowBlob, heel: 0, heave: 0, pitchW: 0, rollW: 0, bowT: 0, puffD: 0, phase: rand(0, 6), lx: x, lz: z, rose: null,
     };
     // 射界の図の目盛り: その艦の主砲の総数と、1つの向きへ撃てる副砲のいちばん多い数
     s.maxMain = turrets.reduce((n, t) => n + (t.main ? t.barrels : 0), 0);
@@ -1183,7 +1222,7 @@
   function tilted(s, m) {
     const rx = s.tilt.rotation.x, rz = s.tilt.rotation.z, cz = Math.cos(rz), sz = Math.sin(rz), cx = Math.cos(rx), sx = Math.sin(rx);
     const x1 = m.x * cz - m.y * sz, y1 = m.x * sz + m.y * cz;
-    return { x: x1, y: y1 * cx - m.z * sx, z: y1 * sx + m.z * cx };
+    return { x: x1, y: y1 * cx - m.z * sx + s.heave / CFG.shipScale, z: y1 * sx + m.z * cx };
   }
   // 描画モデルの開口で止まる姿勢。通常画面・鑑賞画面・砲口の演出で共通に使う。
   function mountYaw(w, isGun) {
@@ -1776,15 +1815,19 @@
       if (Math.random() < 0.5) emit(s.x + rand(-30, 30) * S, 6 * S, s.z + rand(-30, 30) * S, rand(-3, 3) * S, rand(5, 12) * S, rand(-3, 3) * S, rand(2, 4), 20 * S, 80 * S, 0.14, 0.13, 0.13, 0.65);
     }
     const k = Math.min(1, s.sink / 12);
-    s.group.position.set(s.x, -k * k * 16 * S, s.z);
+    // うねりに乗る: 艦首・艦尾・両舷の4点の水面の高さから、上下と縦揺れ・横揺れを決める。艦は重いので、水面の動きの一部だけが約0.5秒遅れて伝わる（割合と遅れは仮の値）
+    const Lw = s.model.length * S * 0.36, Bw = s.model.beam * S * 0.5, cw = Math.cos(s.th), sw = Math.sin(s.th);
+    const hf = swellAt(s.x + cw * Lw, s.z + sw * Lw), ha = swellAt(s.x - cw * Lw, s.z - sw * Lw), hs = swellAt(s.x - sw * Bw, s.z + cw * Bw), hp = swellAt(s.x + sw * Bw, s.z - cw * Bw), ease = 1 - Math.exp(-dt * 2.2);
+    s.heave += (((hf + ha) * 0.16 + (hs + hp) * 0.34) * 0.85 - s.heave) * ease; s.pitchW += (Math.atan2(hf - ha, 2 * Lw) * 0.62 - s.pitchW) * ease; s.rollW += (Math.atan2(hs - hp, 2 * Bw) * 0.3 - s.rollW) * ease;
+    s.group.position.set(s.x, s.heave * (1 - k) - k * k * 16 * S, s.z);
     s.group.rotation.y = -s.th;
     placeShadowBlob(s, S, k);
     // 回頭の度合い tau（-1〜1、＋が右への回頭）。回頭すると、艦は旋回の外側へ傾く。傾き = 5 × v·ω/g（v·ω/g は遠心力と重力の比で、18ノット・毎秒1.3°で約1.2°。5倍は、
     // 戦艦が舵いっぱいで傾く数度の見た目に合わせた仮の値）。向きの変わる速さに遅れて、約0.7秒（実時間）で追いつく
     const tau = clamp((s.w || 0) / (1.3 * DEG), -1, 1);
     s.heel += (-5 * (s.v * (s.w || 0)) / 9.81 - s.heel) * (1 - Math.exp(-dt * 1.5));
-    s.tilt.rotation.x = Math.sin(performance.now() / 900 + s.phase) * 0.012 + k * 65 * DEG + s.heel;      // 横揺れ（と回頭の傾き）
-    s.tilt.rotation.z = Math.sin(performance.now() / 1300 + s.phase * 1.7) * 0.006;                // 縦揺れ
+    s.tilt.rotation.x = Math.sin(performance.now() / 900 + s.phase) * 0.006 + k * 65 * DEG + s.heel - s.rollW;      // 横揺れ（と回頭の傾き）
+    s.tilt.rotation.z = Math.sin(performance.now() / 1300 + s.phase * 1.7) * 0.002 + s.pitchW * (1 - k);                // 縦揺れ
     if (CFG.demoGuns && CFG.view && s === view.focus && s.alive) demoGuns(s, dt);
     for (const tu of s.turrets) { tu.mesh.rotation.y = -mountYaw(tu, false); tu.pivot.rotation.z = tu.el; tu.recT += dt; tu.bar.position.x = -tu.recAmp * recoilK(tu.recT); }
     for (const g of s.guns) { g.mesh.rotation.y = -mountYaw(g, true); g.mesh.rotation.z = g.el; g.recT += dt; g.bar.position.x = -g.recAmp * recoilK(g.recT); }
@@ -2008,7 +2051,8 @@
       // 水面近くから見上げるとき（低い角度）は、見る点を上げて、マストの上まで画面に入るようにする。
       // 確認用に view.lock.y があれば、それを見る点の高さとして使う（艦橋など高い所へ寄ったとき、画面の上へ外れないように）
       const ce = Math.cos(view.el), ty = view.lock && view.lock.y !== undefined ? view.lock.y : fs ? fs.model.length * CFG.shipScale * 0.055 * clamp(1 - view.el / (30 * DEG), 0, 1) : 0;
-      camera.position.set(view.tx + view.dist * ce * Math.sin(view.az), Math.max(0.5 * CFG.shipScale, view.dist * Math.sin(view.el)), view.tz + view.dist * ce * Math.cos(view.az));
+      const cx = view.tx + view.dist * ce * Math.sin(view.az), cz = view.tz + view.dist * ce * Math.cos(view.az), cy = view.dist * Math.sin(view.el);
+      camera.position.set(cx, cy < 12 * CFG.shipScale ? Math.max(swellAt(cx, cz) + 1.2 * CFG.shipScale, cy) : cy, cz);      // 低い視点では、うねりの山に潜らない
       camera.lookAt(view.tx, ty, view.tz);
     }
     // 張り綱は太さ1点の線なので、引いて見ると艦に対して太く見える。離れるほど薄くして、細く見せる
