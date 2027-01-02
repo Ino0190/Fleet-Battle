@@ -257,6 +257,11 @@
   }
   @media (max-height: 550px) { #start { padding-block: 14px; } #fleet-title img { width: min(260px, 80%); } }
 </style>
+<style>
+.arcade-language{display:inline-flex;align-items:center;justify-content:center;min-height:34px;width:max-content;justify-self:start;padding:3px 9px;margin:3px;border:1px solid currentColor;border-radius:5px;background:transparent;color:inherit;font:700 13px/1.15 system-ui,sans-serif;cursor:pointer;white-space:nowrap}
+.arcade-language:focus-visible{outline:2px solid currentColor;outline-offset:3px}
+</style>
+<script src="arcade-language.js"></script>
 </head>
 <body>
 <canvas id="view"></canvas>
@@ -286,7 +291,7 @@
   <span>艦の大きさ</span><div class="seg" id="scaleSeg"><button data-v="1">実寸</button><button data-v="3">3倍</button><button data-v="5">5倍</button></div>
   <span>時間の進み</span><div class="seg" id="timeSeg"><button data-v="10">10倍</button><button data-v="20">20倍</button><button data-v="40">40倍</button><button data-v="80" class="rp">80倍</button></div>
   <span>射界と射程</span><div class="seg" id="arcSeg"><button data-v="lead">先頭艦</button><button data-v="all">全艦</button><button data-v="none">なし</button></div>
-  <span>影</span><div class="seg" id="shadowSeg"><button data-v="on" class="on">あり</button><button data-v="off">なし</button></div><a class="arcade-return" href="https://ino0190.github.io/INOARCADE/#library">← アーケードに戻る</a>
+  <span>影</span><div class="seg" id="shadowSeg"><button data-v="on" class="on">あり</button><button data-v="off">なし</button></div><a class="arcade-return" href="https://ino0190.github.io/INOARCADE/#library">← アーケードに戻る</a><button type="button" class="arcade-language" data-arcade-language lang="en">English</button>
 </div>
 
 <button id="soundBtn" class="panel" type="button">音 入</button>
@@ -310,7 +315,7 @@
     <div class="pick"><span>指揮する艦隊</span><div class="seg" id="sideSeg"><button data-v="jp" class="on">日本</button><button data-v="ru">ロシア</button></div></div>
     <div class="pick"><span>ロシア艦隊の状態</span><div class="seg" id="ruSeg"><button data-v="voyage">長旅のあと</button><button data-v="fresh" class="on">万全</button></div></div>
     </details>
-    <div class="title-actions"><button class="go" id="goBtn" disabled>読み込み中…</button><button class="go ghost" id="tsBtn" disabled>日本海海戦（再現）</button><button class="go ghost" id="viewBtn" disabled>艦を眺める</button></div><a class="arcade-return" href="https://ino0190.github.io/INOARCADE/#library">← アーケードに戻る</a>
+    <div class="title-actions"><button class="go" id="goBtn" disabled>読み込み中…</button><button class="go ghost" id="tsBtn" disabled>日本海海戦（再現）</button><button class="go ghost" id="viewBtn" disabled>艦を眺める</button></div><a class="arcade-return" href="https://ino0190.github.io/INOARCADE/#library">← アーケードに戻る</a><button type="button" class="arcade-language" data-arcade-language lang="en">English</button>
   </div>
 </div>
 
@@ -318,7 +323,7 @@
   <div class="card">
     <h1 id="resultTitle"></h1>
     <p id="resultText"></p>
-    <div><button class="go" id="againBtn">もう一度</button></div><a class="arcade-return" href="https://ino0190.github.io/INOARCADE/#library">← アーケードに戻る</a>
+    <div><button class="go" id="againBtn">もう一度</button></div><a class="arcade-return" href="https://ino0190.github.io/INOARCADE/#library">← アーケードに戻る</a><button type="button" class="arcade-language" data-arcade-language lang="en">English</button>
   </div>
 </div>
 

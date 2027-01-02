@@ -1490,7 +1490,7 @@
     const sc = TS_SCENES[R.scene], sinking = tsShips().some(s => !s.alive && s.sink < 12);
     if (!R.over && clock >= sc.end && R.real >= sc.real && !sinking) { if (R.scene + 1 < TS_SCENES.length) tsJump(R.scene + 1); else tsOver(); }
     const el = document.getElementById('tsClock');
-    if (el) { const t = tsStamp(Math.min(clock, TS_END)); if (el.textContent !== t) el.textContent = t; el.hidden = false; }
+    if (el) { const t = tsStamp(Math.min(clock, TS_END)); if (el.textContent !== window.arcadeText(t)) el.textContent = window.arcadeText(t); el.hidden = false; }
   }
   // ---------- 1コマぶん進める ----------
   function sim(dt) {                    // dt はゲームの秒
@@ -2083,10 +2083,10 @@
       if (s === s.fleet.flag && s.fleet.admiralLost) personnel.push(s.fleet.cmdGap > 0 ? '艦隊指揮継承中' : '艦隊指揮代行');
       if (s.captain) personnel.push('艦長' + s.captain.status + (s.captain.left > 0 ? '・引継中' : '・副長代行'));
       const officers = personnel.join('　');
-      if (officers !== r.officers.textContent) { r.officers.textContent = officers; r.officers.hidden = !officers; }
-      if (r.chip.textContent !== chip) { r.chip.textContent = chip; r.chip.hidden = !chip; r.chip.className = 'chip' + (chip === '旗艦' ? ' flag' : s.st ? ' st' + (s.st === '沈没' ? ' sunk' : s.st === '拿捕' || s.st === '降伏' ? ' cap' : '') : ''); }
+      if (window.arcadeText(officers) !== r.officers.textContent) { r.officers.textContent = window.arcadeText(officers); r.officers.hidden = !officers; }
+      if (r.chip.textContent !== window.arcadeText(chip)) { r.chip.textContent = window.arcadeText(chip); r.chip.hidden = !chip; r.chip.className = 'chip' + (chip === '旗艦' ? ' flag' : s.st ? ' st' + (s.st === '沈没' ? ' sunk' : s.st === '拿捕' || s.st === '降伏' ? ' cap' : '') : ''); }
       const tag = s.st ? tsName(s) + ' ' + s.st : s === s.fleet.flag || s.fleet.ships.length === 1 ? s.name : String(s.idx + 1);
-      if (r.tag.textContent !== tag) r.tag.textContent = tag;
+      if (r.tag.textContent !== window.arcadeText(tag)) r.tag.textContent = window.arcadeText(tag);
     }
     const gap = fleets[ME].cmdGap > 0 && running;
     $('ownCmd').hidden = !(fleets[ME].cmdGap > 0) || heads.size > 0; $('foeCmd').hidden = !(fleets[FOE].cmdGap > 0) || heads.size > 0;
